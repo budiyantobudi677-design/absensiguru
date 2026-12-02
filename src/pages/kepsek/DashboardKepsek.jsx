@@ -74,7 +74,9 @@ export default function DashboardKepsek() {
       teacherId: admin?.id || 'kepsek-active-id',
       date: new Date(),
       shifts: shiftSystem?.shifts || DEFAULT_SHIFTS,
-      assignments: shiftSystem?.assignments || {}
+      assignments: shiftSystem?.assignments || {},
+      dailyShiftOverrides: shiftSystem?.dailyShiftOverrides || {},
+      dailyClockOutOverrides: shiftSystem?.dailyClockOutOverrides || {}
     })
   }, [admin?.id, shiftSystem])
 

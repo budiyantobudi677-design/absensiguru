@@ -110,12 +110,13 @@ export function getCachedShiftSystem() {
         return {
           shifts: baseShifts,
           assignments: parsed.assignments || {},
-          dailyShiftOverrides: parsed.dailyShiftOverrides || {}
+          dailyShiftOverrides: parsed.dailyShiftOverrides || {},
+          dailyClockOutOverrides: parsed.dailyClockOutOverrides || {}
         }
       }
     }
   } catch (e) {}
-  return { shifts: JSON.parse(JSON.stringify(DEFAULT_SHIFTS)), assignments: {}, dailyShiftOverrides: {} }
+  return { shifts: JSON.parse(JSON.stringify(DEFAULT_SHIFTS)), assignments: {}, dailyShiftOverrides: {}, dailyClockOutOverrides: {} }
 }
 
 /**
@@ -129,6 +130,7 @@ export async function fetchShiftSystemData(supabase) {
   let currentShifts = JSON.parse(JSON.stringify(systemData.shifts || DEFAULT_SHIFTS))
   let currentAssignments = { ...(systemData.assignments || {}) }
   let currentOverrides = { ...(systemData.dailyShiftOverrides || {}) }
+  let currentClockOutOverrides = { ...(systemData.dailyClockOutOverrides || {}) }
 
   // 1. Coba baca dari tabel SQL resmi 'school_shifts' & 'teacher_shift_assignments'
   try {
@@ -213,6 +215,12 @@ export async function fetchShiftSystemData(supabase) {
             ...parsedCloud.dailyShiftOverrides
           }
         }
+        if (parsedCloud.dailyClockOutOverrides && typeof parsedCloud.dailyClockOutOverrides === 'object') {
+          currentClockOutOverrides = {
+            ...currentClockOutOverrides,
+            ...parsedCloud.dailyClockOutOverrides
+          }
+        }
       }
     }
   } catch (e) {
@@ -240,7 +248,8 @@ export async function fetchShiftSystemData(supabase) {
   systemData = {
     shifts: currentShifts,
     assignments: currentAssignments,
-    dailyShiftOverrides: currentOverrides
+    dailyShiftOverrides: currentOverrides,
+    dailyClockOutOverrides: currentClockOutOverrides
   }
 
   // Simpan kembali ke LocalStorage agar seketika bisa dipakai di semua halaman
@@ -254,12 +263,13 @@ export async function fetchShiftSystemData(supabase) {
 /**
  * Menyimpan seluruh konfigurasi shift & plotting guru ke Cloud Supabase & LocalStorage
  */
-export async function saveShiftSystemData({ shifts, assignments, dailyShiftOverrides }, supabase) {
+export async function saveShiftSystemData({ shifts, assignments, dailyShiftOverrides, dailyClockOutOverrides }, supabase) {
   const current = getCachedShiftSystem()
   const payload = {
     shifts: shifts || current.shifts || DEFAULT_SHIFTS,
     assignments: assignments || current.assignments || {},
     dailyShiftOverrides: dailyShiftOverrides !== undefined ? dailyShiftOverrides : (current.dailyShiftOverrides || {}),
+    dailyClockOutOverrides: dailyClockOutOverrides !== undefined ? dailyClockOutOverrides : (current.dailyClockOutOverrides || {}),
     updatedAt: new Date().toISOString()
   }
 
@@ -429,16 +439,74 @@ export async function removeDailyShiftOverride({ dateStr, supabase }) {
 }
 
 /**
+ * Menambahkan atau memperbarui override jam pulang (Clock Out) khusus pada tanggal tertentu
+ */
+export async function addDailyClockOutOverride({
+  dateStr,
+  customJamPulang,
+  targetScope = 'all', // 'all' | 'shift' | 'selected'
+  targetShiftId = '',
+  targetTeacherIds = [],
+  createdBy = 'Administrator',
+  supabase
+}) {
+  if (!dateStr) return { success: false, error: 'Tanggal wajib diisi' }
+  if (!customJamPulang || !/^\d{2}:\d{2}$/.test(customJamPulang)) {
+    return { success: false, error: 'Format jam pulang khusus tidak valid (HH:MM)' }
+  }
+
+  const current = await fetchShiftSystemData(supabase)
+  const clockOutOverrides = { ...(current.dailyClockOutOverrides || {}) }
+
+  clockOutOverrides[dateStr] = {
+    date: dateStr,
+    customJamPulang,
+    targetScope: targetScope || 'all',
+    targetShiftId: targetScope === 'shift' ? (targetShiftId || 'shift-ganjil') : '',
+    targetTeacherIds: targetScope === 'selected' && Array.isArray(targetTeacherIds) ? targetTeacherIds : [],
+    createdBy: createdBy || 'Administrator',
+    createdAt: new Date().toISOString()
+  }
+
+  return await saveShiftSystemData({
+    shifts: current.shifts,
+    assignments: current.assignments,
+    dailyShiftOverrides: current.dailyShiftOverrides,
+    dailyClockOutOverrides: clockOutOverrides
+  }, supabase)
+}
+
+/**
+ * Menghapus/Membatalkan override jam pulang (Clock Out) khusus untuk tanggal tertentu
+ */
+export async function removeDailyClockOutOverride({ dateStr, supabase }) {
+  if (!dateStr) return { success: false }
+  const current = await fetchShiftSystemData(supabase)
+  const clockOutOverrides = { ...(current.dailyClockOutOverrides || {}) }
+  if (clockOutOverrides[dateStr]) {
+    delete clockOutOverrides[dateStr]
+  }
+
+  return await saveShiftSystemData({
+    shifts: current.shifts,
+    assignments: current.assignments,
+    dailyShiftOverrides: current.dailyShiftOverrides,
+    dailyClockOutOverrides: clockOutOverrides
+  }, supabase)
+}
+
+/**
  * Menghitung Shift Aktif untuk Guru pada Tanggal Tertentu (Hari ini)
  * Memperhitungkan Pekan Ganjil / Pekan Genap & Pola Rotasi Senin-Rabu vs Kamis-Sabtu
- * Mendukung Penyesuaian Harian Khusus (misal: Semua Masuk Pagi pada tanggal tertentu)
+ * Mendukung Penyesuaian Harian Khusus & Jam Pulang (Clock Out) Khusus
  */
 export function resolveTeacherShiftForDate({
   teacherId,
   date = new Date(),
   shifts = DEFAULT_SHIFTS,
   assignments = {},
-  dailyShiftOverrides = null
+  dailyShiftOverrides = null,
+  dailyClockOutOverrides = null
 }) {
   const dayName = getIndonesianDayName(date)
   const weekNum = getIsoWeekNumber(date)
@@ -532,6 +600,26 @@ export function resolveTeacherShiftForDate({
   const shiftObj = shifts[targetShiftId] || shifts['shift-ganjil'] || DEFAULT_SHIFTS['shift-ganjil']
   const dayRule = shiftObj.rules?.[dayName] || { jamMasuk: '07:00', toleransi: 30, jamPulang: '14:00' }
 
+  // Cek apakah ada pengaturan Jam Pulang (Clock Out) Khusus untuk tanggal ini
+  const effectiveClockOutOverrides = dailyClockOutOverrides || getCachedShiftSystem()?.dailyClockOutOverrides || {}
+  const clockOutOverrideForDate = effectiveClockOutOverrides[targetDateStr]
+  let effectiveJamPulang = dayRule.jamPulang || '14:00'
+  let isCustomClockOut = false
+
+  if (clockOutOverrideForDate?.customJamPulang) {
+    const scope = clockOutOverrideForDate.targetScope || 'all'
+    const resolvedShiftId = shiftObj.id || targetShiftId
+    const appliesClockOut =
+      scope === 'all' ||
+      (scope === 'shift' && clockOutOverrideForDate.targetShiftId === resolvedShiftId) ||
+      (scope === 'selected' && Boolean(teacherId) && Array.isArray(clockOutOverrideForDate.targetTeacherIds) && clockOutOverrideForDate.targetTeacherIds.includes(teacherId))
+
+    if (appliesClockOut) {
+      effectiveJamPulang = clockOutOverrideForDate.customJamPulang
+      isCustomClockOut = true
+    }
+  }
+
   // Hitung batas jam masuk (jamMasuk + toleransi menit, rentang pagi 07.00 - 07.30 minimal s.d. 07.30 tidak terlambat)
   const [inHour, inMin] = (dayRule.jamMasuk || '07:00').split(':').map(Number)
   const defaultTol = Number(dayRule.toleransi) || 15
@@ -554,7 +642,8 @@ export function resolveTeacherShiftForDate({
     jamMasuk: dayRule.jamMasuk || '07:00',
     toleransi: defaultTol,
     jamMasukBatas,
-    jamPulang: dayRule.jamPulang || '14:00',
+    jamPulang: effectiveJamPulang,
+    isCustomClockOut,
     isLibur: !!dayRule.libur,
     mode: userAssignment.mode || 'fixed',
     isSpecialDailyOverride,

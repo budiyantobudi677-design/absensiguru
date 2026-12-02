@@ -546,7 +546,8 @@ export default function DashboardGuru({ roleOverride = null }) {
       date: new Date(),
       shifts: shiftSystem?.shifts || DEFAULT_SHIFTS,
       assignments: shiftSystem?.assignments || {},
-      dailyShiftOverrides: shiftSystem?.dailyShiftOverrides || {}
+      dailyShiftOverrides: shiftSystem?.dailyShiftOverrides || {},
+      dailyClockOutOverrides: shiftSystem?.dailyClockOutOverrides || {}
     })
   }, [activeTeacherIdForShift, shiftSystem])
 

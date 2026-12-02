@@ -51,7 +51,9 @@ import {
   isAttendanceLate,
   getLocalDateString,
   addDailyShiftOverride,
-  removeDailyShiftOverride
+  removeDailyShiftOverride,
+  addDailyClockOutOverride,
+  removeDailyClockOutOverride
 } from '../../lib/shiftManager'
 
 export default function DashboardAdmin() {
@@ -386,6 +388,115 @@ export default function DashboardAdmin() {
     if (!window.confirm(`Batalkan penyesuaian shift khusus untuk tanggal ${dateStr}? Jadwal guru akan kembali normal.`)) return
     try {
       await removeDailyShiftOverride({ dateStr, supabase })
+      const fresh = await fetchShiftSystemData(supabase)
+      setShiftSystem(fresh)
+    } catch (e) {
+      alert('Gagal membatalkan: ' + (e.message || e))
+    }
+  }
+
+  // State Setel Jam Pulang Khusus (Clock Out Khusus)
+  const [showCustomClockOutModal, setShowCustomClockOutModal] = useState(false)
+  const [customClockOutDate, setCustomClockOutDate] = useState(() => getLocalDateString())
+  const [customClockOutTime, setCustomClockOutTime] = useState('12:00')
+  const [customClockOutScope, setCustomClockOutScope] = useState('all') // 'all' | 'shift' | 'selected'
+  const [customClockOutShiftId, setCustomClockOutShiftId] = useState('shift-ganjil')
+  const [selectedClockOutTeachers, setSelectedClockOutTeachers] = useState([])
+  const [customClockOutTeacherSearch, setCustomClockOutTeacherSearch] = useState('')
+  const [savingCustomClockOut, setSavingCustomClockOut] = useState(false)
+  const [customClockOutNotice, setCustomClockOutNotice] = useState({ type: '', text: '' })
+
+  const handleOpenCustomClockOutModal = (dateStr = null) => {
+    const targetDate = dateStr || getLocalDateString()
+    setCustomClockOutDate(targetDate)
+    const existing = shiftSystem.dailyClockOutOverrides?.[targetDate]
+    if (existing) {
+      setCustomClockOutTime(existing.customJamPulang || '12:00')
+      setCustomClockOutScope(existing.targetScope || 'all')
+      setCustomClockOutShiftId(existing.targetShiftId || 'shift-ganjil')
+      setSelectedClockOutTeachers(existing.targetTeacherIds || [])
+    } else {
+      setCustomClockOutTime('12:00')
+      setCustomClockOutScope('all')
+      setCustomClockOutShiftId('shift-ganjil')
+      setSelectedClockOutTeachers([])
+    }
+    setCustomClockOutTeacherSearch('')
+    setCustomClockOutNotice({ type: '', text: '' })
+    setShowCustomClockOutModal(true)
+  }
+
+  const handleSelectCustomClockOutDate = (dStr) => {
+    setCustomClockOutDate(dStr)
+    const existing = shiftSystem.dailyClockOutOverrides?.[dStr]
+    if (existing) {
+      setCustomClockOutTime(existing.customJamPulang || '12:00')
+      setCustomClockOutScope(existing.targetScope || 'all')
+      setCustomClockOutShiftId(existing.targetShiftId || 'shift-ganjil')
+      setSelectedClockOutTeachers(existing.targetTeacherIds || [])
+    }
+  }
+
+  const filteredCustomClockOutTeachers = useMemo(() => {
+    if (!Array.isArray(pegawaiData)) return []
+    const q = (customClockOutTeacherSearch || '').trim().toLowerCase()
+    return pegawaiData.filter(p => {
+      if (!q) return true
+      const name = (p.full_name || p.nama || p.email || '').toLowerCase()
+      const nip = (p.nip || '').toLowerCase()
+      const role = (p.role || p.jabatan || p.penugasan_tipe || '').toLowerCase()
+      return name.includes(q) || nip.includes(q) || role.includes(q)
+    })
+  }, [pegawaiData, customClockOutTeacherSearch])
+
+  const handleApplyCustomClockOut = async () => {
+    if (!customClockOutDate) {
+      alert('Pilih tanggal berlaku terlebih dahulu.')
+      return
+    }
+    if (!customClockOutTime || !/^\d{2}:\d{2}$/.test(customClockOutTime)) {
+      alert('Masukkan jam pulang khusus yang valid.')
+      return
+    }
+    if (customClockOutScope === 'selected' && selectedClockOutTeachers.length === 0) {
+      alert('Pilih minimal 1 nama pegawai jika memilih sasaran Pegawai Terpilih.')
+      return
+    }
+
+    setSavingCustomClockOut(true)
+    setCustomClockOutNotice({ type: '', text: '' })
+
+    try {
+      await addDailyClockOutOverride({
+        dateStr: customClockOutDate,
+        customJamPulang: customClockOutTime,
+        targetScope: customClockOutScope,
+        targetShiftId: customClockOutScope === 'shift' ? customClockOutShiftId : '',
+        targetTeacherIds: customClockOutScope === 'selected' ? selectedClockOutTeachers : [],
+        createdBy: admin?.full_name || 'Administrator',
+        supabase
+      })
+      const fresh = await fetchShiftSystemData(supabase)
+      setShiftSystem(fresh)
+      setCustomClockOutNotice({
+        type: 'success',
+        text: `Setel jam pulang khusus ${customClockOutTime} WITA untuk tanggal ${customClockOutDate} berhasil disimpan!`
+      })
+      setTimeout(() => {
+        setCustomClockOutNotice({ type: '', text: '' })
+        setShowCustomClockOutModal(false)
+      }, 1100)
+    } catch (e) {
+      setCustomClockOutNotice({ type: 'error', text: 'Gagal menyimpan: ' + (e.message || e) })
+    } finally {
+      setSavingCustomClockOut(false)
+    }
+  }
+
+  const handleRemoveCustomClockOut = async (dateStr) => {
+    if (!window.confirm(`Batalkan setel jam pulang khusus untuk tanggal ${dateStr}? Jam pulang akan kembali normal.`)) return
+    try {
+      await removeDailyClockOutOverride({ dateStr, supabase })
       const fresh = await fetchShiftSystemData(supabase)
       setShiftSystem(fresh)
     } catch (e) {
@@ -4004,6 +4115,30 @@ Apakah Anda yakin untuk melanjutkan penghapusan?`
                     <span>Setel Shift Khusus Harian</span>
                   </button>
 
+                  {/* Tombol Baru: Setel Jam Pulang Khusus */}
+                  <button
+                    type="button"
+                    onClick={() => handleOpenCustomClockOutModal(getLocalDateString())}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '6px',
+                      background: 'linear-gradient(135deg, #059669 0%, #047857 100%)',
+                      color: '#FFFFFF',
+                      border: 'none',
+                      padding: '0.55rem 1.05rem',
+                      borderRadius: '12px',
+                      fontWeight: 800,
+                      fontSize: '0.82rem',
+                      cursor: 'pointer',
+                      boxShadow: '0 2px 8px rgba(5, 150, 105, 0.35)'
+                    }}
+                    title="Setel jam pulang khusus (Clock Out) pada tanggal tertentu"
+                  >
+                    <Clock size={15} />
+                    <span>Setel Jam Pulang Khusus</span>
+                  </button>
+
                   {/* Sub-tab pills */}
                   <div style={{ display: 'flex', gap: '8px', background: '#F1F5F9', padding: '4px', borderRadius: '12px' }}>
                   <button
@@ -4221,6 +4356,162 @@ Apakah Anda yakin untuk melanjutkan penghapusan?`
                        </div>
                      </div>
                    )}
+
+                    {/* Status Setel Jam Pulang Khusus (Admin) */}
+                    {(() => {
+                      const clockOutOverrides = shiftSystem.dailyClockOutOverrides || {}
+                      const todayClockOut = clockOutOverrides[todayStr]
+                      const upcomingClockOutDates = Object.keys(clockOutOverrides)
+                        .filter(d => d > todayStr)
+                        .sort()
+
+                      const formatScopeText = (ov) => {
+                        if (!ov) return ''
+                        if (ov.targetScope === 'shift') {
+                          const sName = shiftSystem.shifts?.[ov.targetShiftId]?.name || ov.targetShiftId
+                          return `Khusus ${sName}`
+                        }
+                        if (ov.targetScope === 'selected') {
+                          return `${(ov.targetTeacherIds || []).length} Pegawai Terpilih`
+                        }
+                        return 'Seluruh Pegawai'
+                      }
+
+                      return (
+                        <>
+                          {todayClockOut && (
+                            <div style={{
+                              background: 'linear-gradient(135deg, #ECFDF5 0%, #F0FDF4 100%)',
+                              border: '1.5px solid #10B981',
+                              borderRadius: '16px',
+                              padding: '1rem 1.25rem',
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              flexWrap: 'wrap',
+                              gap: '0.75rem',
+                              boxShadow: '0 4px 15px rgba(16, 185, 129, 0.12)'
+                            }}>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                                <div style={{
+                                  width: '40px',
+                                  height: '40px',
+                                  borderRadius: '12px',
+                                  background: '#D1FAE5',
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'center',
+                                  color: '#047857'
+                                }}>
+                                  <Clock size={20} />
+                                </div>
+                                <div>
+                                  <div style={{ fontSize: '0.92rem', fontWeight: 800, color: '#065F46' }}>
+                                    Setel Jam Pulang Khusus Aktif Hari Ini: {todayClockOut.customJamPulang} WITA
+                                  </div>
+                                  <div style={{ fontSize: '0.78rem', color: '#047857' }}>
+                                    Sasaran: {formatScopeText(todayClockOut)} • Besok otomatis kembali ke jam pulang normal.
+                                  </div>
+                                </div>
+                              </div>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenCustomClockOutModal(todayStr)}
+                                  style={{
+                                    padding: '0.45rem 0.95rem',
+                                    background: '#FFFFFF',
+                                    color: '#047857',
+                                    border: '1.5px solid #A7F3D0',
+                                    borderRadius: '10px',
+                                    fontSize: '0.78rem',
+                                    fontWeight: 800,
+                                    cursor: 'pointer'
+                                  }}
+                                >
+                                  ✏️ Edit
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveCustomClockOut(todayStr)}
+                                  style={{
+                                    padding: '0.45rem 0.95rem',
+                                    background: '#FFFFFF',
+                                    color: '#DC2626',
+                                    border: '1.5px solid #FECACA',
+                                    borderRadius: '10px',
+                                    fontSize: '0.78rem',
+                                    fontWeight: 800,
+                                    cursor: 'pointer'
+                                  }}
+                                >
+                                  Batalkan
+                                </button>
+                              </div>
+                            </div>
+                          )}
+
+                          {upcomingClockOutDates.length > 0 && (
+                            <div style={{
+                              background: '#ECFDF5',
+                              border: '1px solid #A7F3D0',
+                              borderRadius: '12px',
+                              padding: '0.75rem 1rem',
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              flexWrap: 'wrap',
+                              gap: '0.5rem'
+                            }}>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                                <Clock size={16} color="#059669" />
+                                <span style={{ fontSize: '0.8rem', fontWeight: 700, color: '#065F46' }}>
+                                  Setel Jam Pulang Khusus Terjadwal:
+                                </span>
+                                <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                                  {upcomingClockOutDates.map(dateKey => {
+                                    const item = clockOutOverrides[dateKey]
+                                    return (
+                                      <span
+                                        key={dateKey}
+                                        style={{
+                                          display: 'inline-flex',
+                                          alignItems: 'center',
+                                          gap: '6px',
+                                          background: '#D1FAE5',
+                                          color: '#065F46',
+                                          border: '1px solid #6EE7B7',
+                                          padding: '2px 8px',
+                                          borderRadius: '6px',
+                                          fontSize: '0.74rem',
+                                          fontWeight: 700
+                                        }}
+                                      >
+                                        <span
+                                          style={{ cursor: 'pointer' }}
+                                          onClick={() => handleOpenCustomClockOutModal(dateKey)}
+                                          title="Klik untuk melihat atau mengedit jam pulang tanggal ini"
+                                        >
+                                          {dateKey} ({item.customJamPulang} • {formatScopeText(item)})
+                                        </span>
+                                        <button
+                                          type="button"
+                                          onClick={() => handleRemoveCustomClockOut(dateKey)}
+                                          title="Batalkan jam pulang khusus tanggal ini"
+                                          style={{ background: 'none', border: 'none', color: '#DC2626', cursor: 'pointer', padding: 0, display: 'flex', alignItems: 'center' }}
+                                        >
+                                          <X size={12} />
+                                        </button>
+                                      </span>
+                                    )
+                                  })}
+                                </div>
+                              </div>
+                            </div>
+                          )}
+                        </>
+                      )
+                    })()}
                  </div>
                )
              })()}
@@ -4330,7 +4621,8 @@ Apakah Anda yakin untuk melanjutkan penghapusan?`
                       date: new Date(),
                       shifts: shiftSystem.shifts || DEFAULT_SHIFTS,
                       assignments: shiftSystem.assignments || {},
-                      dailyShiftOverrides: shiftSystem.dailyShiftOverrides || {}
+                      dailyShiftOverrides: shiftSystem.dailyShiftOverrides || {},
+                      dailyClockOutOverrides: shiftSystem.dailyClockOutOverrides || {}
                     })
                     const isTodaySiang = todayResolved?.shiftId === 'shift-genap' || String(todayResolved?.shiftName || '').toLowerCase().includes('siang')
 
@@ -5981,6 +6273,502 @@ Apakah Anda yakin untuk melanjutkan penghapusan?`
                     }}
                   >
                     {savingSpecialShift ? 'Menyimpan...' : 'Simpan & Terapkan'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )
+        })()}
+
+        {/* MODAL SETEL JAM PULANG KHUSUS */}
+        {showCustomClockOutModal && (() => {
+          const todayStr = getLocalDateString()
+          const tomorrowObj = new Date()
+          tomorrowObj.setDate(tomorrowObj.getDate() + 1)
+          const tomorrowStr = getLocalDateString(tomorrowObj)
+
+          const lusaObj = new Date()
+          lusaObj.setDate(lusaObj.getDate() + 2)
+          const lusaStr = getLocalDateString(lusaObj)
+
+          const clockOutOverrides = shiftSystem.dailyClockOutOverrides || {}
+          const allClockOutDates = Object.keys(clockOutOverrides).sort()
+          const availableShifts = Object.values(shiftSystem.shifts || DEFAULT_SHIFTS)
+
+          return (
+            <div style={{
+              position: 'fixed',
+              inset: 0,
+              background: 'rgba(15, 23, 42, 0.7)',
+              backdropFilter: 'blur(5px)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              zIndex: 99999,
+              padding: '1rem'
+            }}>
+              <div style={{
+                background: '#FFFFFF',
+                borderRadius: '24px',
+                maxWidth: '520px',
+                width: '100%',
+                padding: '1.75rem',
+                boxShadow: '0 25px 50px rgba(0,0,0,0.25)',
+                maxHeight: '90vh',
+                display: 'flex',
+                flexDirection: 'column'
+              }}>
+                {/* Modal Header */}
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingBottom: '0.85rem', borderBottom: '1px solid #E2E8F0', marginBottom: '1.25rem' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                    <div style={{ width: '42px', height: '42px', borderRadius: '12px', background: '#D1FAE5', color: '#059669', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                      <Clock size={22} />
+                    </div>
+                    <div>
+                      <h3 style={{ margin: 0, fontSize: '1.15rem', fontWeight: 800, color: '#1E293B' }}>
+                        Setel Jam Pulang Khusus
+                      </h3>
+                      <p style={{ margin: 0, fontSize: '0.76rem', color: '#64748B' }}>
+                        Berlaku hanya pada tanggal terpilih (besok otomatis kembali normal)
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowCustomClockOutModal(false)}
+                    style={{ background: 'none', border: 'none', color: '#94A3B8', cursor: 'pointer', padding: '4px' }}
+                  >
+                    <X size={20} />
+                  </button>
+                </div>
+
+                {/* Status Notice */}
+                {customClockOutNotice.text && (
+                  <div style={{
+                    padding: '0.75rem 1rem',
+                    borderRadius: '12px',
+                    marginBottom: '1rem',
+                    fontSize: '0.82rem',
+                    fontWeight: 700,
+                    textAlign: 'center',
+                    background: customClockOutNotice.type === 'success' ? '#ECFDF5' : '#FEF2F2',
+                    border: customClockOutNotice.type === 'success' ? '1px solid #10B981' : '1px solid #EF4444',
+                    color: customClockOutNotice.type === 'success' ? '#059669' : '#DC2626'
+                  }}>
+                    {customClockOutNotice.text}
+                  </div>
+                )}
+
+                {/* Form Body */}
+                <div style={{ overflowY: 'auto', flex: 1, display: 'flex', flexDirection: 'column', gap: '1.15rem', paddingRight: '4px' }}>
+                  {/* Step 1: Tanggal Berlaku */}
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.82rem', fontWeight: 800, color: '#334155', marginBottom: '0.45rem' }}>
+                      1. Pilih Tanggal Berlaku:
+                    </label>
+                    <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginBottom: '0.65rem' }}>
+                      {[
+                        { label: `Hari Ini (${todayStr})`, value: todayStr },
+                        { label: `Besok (${tomorrowStr})`, value: tomorrowStr },
+                        { label: `Lusa (${lusaStr})`, value: lusaStr }
+                      ].map(btn => (
+                        <button
+                          key={btn.value}
+                          type="button"
+                          onClick={() => handleSelectCustomClockOutDate(btn.value)}
+                          style={{
+                            padding: '0.45rem 0.85rem',
+                            borderRadius: '8px',
+                            border: customClockOutDate === btn.value ? '2px solid #059669' : '1px solid #CBD5E1',
+                            background: customClockOutDate === btn.value ? '#D1FAE5' : '#F8FAFC',
+                            color: customClockOutDate === btn.value ? '#065F46' : '#475569',
+                            fontSize: '0.76rem',
+                            fontWeight: 700,
+                            cursor: 'pointer'
+                          }}
+                        >
+                          {btn.label}
+                        </button>
+                      ))}
+                    </div>
+                    <input
+                      type="date"
+                      value={customClockOutDate}
+                      onChange={(e) => handleSelectCustomClockOutDate(e.target.value)}
+                      style={{
+                        width: '100%',
+                        padding: '0.65rem 0.85rem',
+                        borderRadius: '10px',
+                        border: '1.5px solid #CBD5E1',
+                        fontSize: '0.85rem',
+                        fontWeight: 700,
+                        color: '#1E293B'
+                      }}
+                    />
+                  </div>
+
+                  {/* Step 2: Jam Pulang Khusus */}
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.82rem', fontWeight: 800, color: '#334155', marginBottom: '0.45rem' }}>
+                      2. Jam Pulang Khusus (Clock Out):
+                    </label>
+                    <div style={{ display: 'flex', gap: '8px', alignItems: 'center', marginBottom: '0.55rem' }}>
+                      <input
+                        type="time"
+                        value={customClockOutTime}
+                        onChange={(e) => setCustomClockOutTime(e.target.value)}
+                        style={{
+                          flex: 1,
+                          padding: '0.65rem 0.85rem',
+                          borderRadius: '10px',
+                          border: '1.5px solid #10B981',
+                          fontSize: '0.95rem',
+                          fontWeight: 800,
+                          color: '#065F46',
+                          background: '#F0FDF4'
+                        }}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const now = new Date()
+                          const hh = String(now.getHours()).padStart(2, '0')
+                          const mm = String(now.getMinutes()).padStart(2, '0')
+                          setCustomClockOutDate(todayStr)
+                          setCustomClockOutTime(`${hh}:${mm}`)
+                        }}
+                        style={{
+                          padding: '0.65rem 0.95rem',
+                          borderRadius: '10px',
+                          border: '1.5px solid #059669',
+                          background: '#ECFDF5',
+                          color: '#047857',
+                          fontSize: '0.78rem',
+                          fontWeight: 800,
+                          cursor: 'pointer',
+                          whiteSpace: 'nowrap'
+                        }}
+                      >
+                        ⚡ Buka Sekarang
+                      </button>
+                    </div>
+                    <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                      {['11:00', '11:30', '12:00', '12:30', '13:00', '13:30'].map(preset => (
+                        <button
+                          key={preset}
+                          type="button"
+                          onClick={() => setCustomClockOutTime(preset)}
+                          style={{
+                            padding: '4px 10px',
+                            borderRadius: '8px',
+                            border: customClockOutTime === preset ? '1.5px solid #059669' : '1px solid #E2E8F0',
+                            background: customClockOutTime === preset ? '#D1FAE5' : '#F8FAFC',
+                            color: customClockOutTime === preset ? '#065F46' : '#475569',
+                            fontSize: '0.74rem',
+                            fontWeight: 700,
+                            cursor: 'pointer'
+                          }}
+                        >
+                          {preset}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Step 3: Sasaran Pegawai */}
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.82rem', fontWeight: 800, color: '#334155', marginBottom: '0.45rem' }}>
+                      3. Sasaran Pegawai:
+                    </label>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '6px', marginBottom: '0.65rem' }}>
+                      <button
+                        type="button"
+                        onClick={() => setCustomClockOutScope('all')}
+                        style={{
+                          padding: '0.5rem 0.6rem',
+                          borderRadius: '10px',
+                          border: customClockOutScope === 'all' ? '2px solid #059669' : '1px solid #CBD5E1',
+                          background: customClockOutScope === 'all' ? '#D1FAE5' : '#F8FAFC',
+                          color: customClockOutScope === 'all' ? '#065F46' : '#475569',
+                          fontSize: '0.74rem',
+                          fontWeight: 800,
+                          cursor: 'pointer'
+                        }}
+                      >
+                        👥 Semua ({pegawaiData.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setCustomClockOutScope('shift')}
+                        style={{
+                          padding: '0.5rem 0.6rem',
+                          borderRadius: '10px',
+                          border: customClockOutScope === 'shift' ? '2px solid #059669' : '1px solid #CBD5E1',
+                          background: customClockOutScope === 'shift' ? '#D1FAE5' : '#F8FAFC',
+                          color: customClockOutScope === 'shift' ? '#065F46' : '#475569',
+                          fontSize: '0.74rem',
+                          fontWeight: 800,
+                          cursor: 'pointer'
+                        }}
+                      >
+                        🕒 Per Shift
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setCustomClockOutScope('selected')}
+                        style={{
+                          padding: '0.5rem 0.6rem',
+                          borderRadius: '10px',
+                          border: customClockOutScope === 'selected' ? '2px solid #059669' : '1px solid #CBD5E1',
+                          background: customClockOutScope === 'selected' ? '#D1FAE5' : '#F8FAFC',
+                          color: customClockOutScope === 'selected' ? '#065F46' : '#475569',
+                          fontSize: '0.74rem',
+                          fontWeight: 800,
+                          cursor: 'pointer'
+                        }}
+                      >
+                        👤 Terpilih {selectedClockOutTeachers.length > 0 ? `(${selectedClockOutTeachers.length})` : ''}
+                      </button>
+                    </div>
+
+                    {customClockOutScope === 'shift' && (
+                      <select
+                        className="input"
+                        value={customClockOutShiftId}
+                        onChange={(e) => setCustomClockOutShiftId(e.target.value)}
+                        style={{ fontSize: '0.84rem', fontWeight: 700 }}
+                      >
+                        {availableShifts.map(s => (
+                          <option key={s.id} value={s.id}>{s.name} ({s.code || s.id})</option>
+                        ))}
+                      </select>
+                    )}
+
+                    {customClockOutScope === 'selected' && (
+                      <div style={{
+                        background: '#F8FAFC',
+                        border: '1.5px solid #CBD5E1',
+                        borderRadius: '12px',
+                        padding: '0.75rem',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '8px'
+                      }}>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+                          <input
+                            type="text"
+                            placeholder="Cari nama atau NIP pegawai..."
+                            value={customClockOutTeacherSearch}
+                            onChange={(e) => setCustomClockOutTeacherSearch(e.target.value)}
+                            style={{
+                              flex: 1,
+                              padding: '0.45rem 0.7rem',
+                              borderRadius: '8px',
+                              border: '1px solid #CBD5E1',
+                              fontSize: '0.78rem',
+                              background: 'white'
+                            }}
+                          />
+                          <div style={{ display: 'flex', gap: '4px' }}>
+                            <button
+                              type="button"
+                              onClick={() => setSelectedClockOutTeachers(pegawaiData.map(p => p.id))}
+                              style={{
+                                padding: '0.35rem 0.65rem',
+                                borderRadius: '6px',
+                                border: '1px solid #059669',
+                                background: '#D1FAE5',
+                                color: '#065F46',
+                                fontSize: '0.7rem',
+                                fontWeight: 700,
+                                cursor: 'pointer'
+                              }}
+                            >
+                              Pilih Semua
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setSelectedClockOutTeachers([])}
+                              style={{
+                                padding: '0.35rem 0.65rem',
+                                borderRadius: '6px',
+                                border: '1px solid #E2E8F0',
+                                background: 'white',
+                                color: '#64748B',
+                                fontSize: '0.7rem',
+                                fontWeight: 700,
+                                cursor: 'pointer'
+                              }}
+                            >
+                              Hapus
+                            </button>
+                          </div>
+                        </div>
+
+                        <div style={{ maxHeight: '180px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                          {filteredCustomClockOutTeachers.length === 0 ? (
+                            <div style={{ padding: '0.75rem', textAlign: 'center', fontSize: '0.74rem', color: '#64748B' }}>
+                              Tidak ada data pegawai yang cocok.
+                            </div>
+                          ) : (
+                            filteredCustomClockOutTeachers.map(p => {
+                              const isChecked = selectedClockOutTeachers.includes(p.id)
+                              return (
+                                <label
+                                  key={p.id}
+                                  style={{
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'space-between',
+                                    padding: '0.45rem 0.65rem',
+                                    borderRadius: '8px',
+                                    background: isChecked ? '#ECFDF5' : 'white',
+                                    border: isChecked ? '1px solid #6EE7B7' : '1px solid #E2E8F0',
+                                    cursor: 'pointer',
+                                    userSelect: 'none'
+                                  }}
+                                >
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                    <input
+                                      type="checkbox"
+                                      checked={isChecked}
+                                      onChange={(e) => {
+                                        if (e.target.checked) {
+                                          setSelectedClockOutTeachers(prev => [...prev, p.id])
+                                        } else {
+                                          setSelectedClockOutTeachers(prev => prev.filter(id => id !== p.id))
+                                        }
+                                      }}
+                                      style={{ width: '16px', height: '16px', cursor: 'pointer' }}
+                                    />
+                                    <div>
+                                      <div style={{ fontSize: '0.78rem', fontWeight: 700, color: '#1E293B' }}>
+                                        {p.full_name || p.nama || p.email}
+                                      </div>
+                                      <div style={{ fontSize: '0.68rem', color: '#64748B' }}>
+                                        {p.jabatan || p.penugasan_tipe || (p.role === 'guru' ? 'Guru' : p.role)} {p.nip && p.nip !== '-' ? `• NIP: ${p.nip}` : ''}
+                                      </div>
+                                    </div>
+                                  </div>
+                                  {isChecked && (
+                                    <span style={{ fontSize: '0.68rem', fontWeight: 800, color: '#059669' }}>
+                                      ✓ Terpilih
+                                    </span>
+                                  )}
+                                </label>
+                              )
+                            })
+                          )}
+                        </div>
+                        <div style={{ fontSize: '0.72rem', color: '#047857', fontWeight: 700, textAlign: 'right' }}>
+                          {selectedClockOutTeachers.length} dari {pegawaiData.length} pegawai terpilih
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Daftar Jam Pulang Khusus Terjadwal */}
+                  {allClockOutDates.length > 0 && (
+                    <div style={{ borderTop: '1px solid #E2E8F0', paddingTop: '0.85rem' }}>
+                      <div style={{ fontSize: '0.78rem', fontWeight: 800, color: '#475569', marginBottom: '0.45rem' }}>
+                        Daftar Setel Jam Pulang Khusus:
+                      </div>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                        {allClockOutDates.map(dKey => {
+                          const item = clockOutOverrides[dKey]
+                          const isToday = dKey === todayStr
+                          const scopeLabel = item.targetScope === 'shift'
+                            ? (shiftSystem.shifts?.[item.targetShiftId]?.name || item.targetShiftId)
+                            : (item.targetScope === 'selected' ? `${(item.targetTeacherIds || []).length} Pegawai` : 'Semua Pegawai')
+
+                          return (
+                            <div
+                              key={dKey}
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                                padding: '0.5rem 0.75rem',
+                                background: isToday ? '#ECFDF5' : '#F8FAFC',
+                                border: isToday ? '1px solid #A7F3D0' : '1px solid #E2E8F0',
+                                borderRadius: '8px',
+                                fontSize: '0.75rem'
+                              }}
+                            >
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                                <span style={{
+                                  padding: '2px 6px',
+                                  borderRadius: '5px',
+                                  fontSize: '0.68rem',
+                                  fontWeight: 800,
+                                  background: '#D1FAE5',
+                                  color: '#065F46'
+                                }}>
+                                  🕒 {item.customJamPulang} WITA
+                                </span>
+                                <strong style={{ color: isToday ? '#065F46' : '#1E293B' }}>
+                                  {dKey} {isToday ? '(Hari Ini)' : ''}
+                                </strong>
+                                <span style={{ color: '#64748B' }}>• {scopeLabel}</span>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveCustomClockOut(dKey)}
+                                style={{
+                                  background: 'none',
+                                  border: 'none',
+                                  color: '#DC2626',
+                                  fontWeight: 700,
+                                  cursor: 'pointer',
+                                  fontSize: '0.72rem',
+                                  padding: '2px 6px'
+                                }}
+                              >
+                                Hapus
+                              </button>
+                            </div>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Modal Footer */}
+                <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end', paddingTop: '1rem', borderTop: '1px solid #E2E8F0', marginTop: '1rem' }}>
+                  <button
+                    type="button"
+                    onClick={() => setShowCustomClockOutModal(false)}
+                    style={{
+                      padding: '0.6rem 1.15rem',
+                      borderRadius: '10px',
+                      background: '#F1F5F9',
+                      border: 'none',
+                      color: '#475569',
+                      fontWeight: 700,
+                      fontSize: '0.82rem',
+                      cursor: 'pointer'
+                    }}
+                  >
+                    Tutup
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savingCustomClockOut}
+                    onClick={handleApplyCustomClockOut}
+                    style={{
+                      padding: '0.6rem 1.35rem',
+                      borderRadius: '10px',
+                      background: 'linear-gradient(135deg, #059669 0%, #047857 100%)',
+                      border: 'none',
+                      color: '#FFFFFF',
+                      fontWeight: 800,
+                      fontSize: '0.82rem',
+                      cursor: savingCustomClockOut ? 'not-allowed' : 'pointer',
+                      boxShadow: '0 2px 8px rgba(5, 150, 105, 0.35)'
+                    }}
+                  >
+                    {savingCustomClockOut ? 'Menyimpan...' : 'Simpan Jam Pulang Khusus'}
                   </button>
                 </div>
               </div>
