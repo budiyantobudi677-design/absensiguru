@@ -13,6 +13,7 @@ const LOGS_TARGET = '__SYSTEM_USER_ACTIVITY_LOGS__'
 const LOCAL_LOGS_KEY = 'panrita_activity_logs_cache'
 const RETENTION_DAYS = 180 // 6 Bulan retensi otomatis
 const MAX_LOG_ENTRIES = 2500
+const MAX_CLOUD_LOG_ENTRIES = 250 // Hemat egress: simpan maks 250 log login/aksi terbaru di baris pengumuman
 
 /**
  * Menghitung batas waktu 6 bulan yang lalu (cutoff time)
@@ -123,11 +124,11 @@ export async function recordActivityLog({
           } catch {}
         }
 
-        // Hapus log cloud yang lebih tua dari 6 bulan (180 hari) secara otomatis
+        // Hapus log cloud yang lebih tua dari 6 bulan (180 hari) & batasi MAX_CLOUD_LOG_ENTRIES agar hemat egress
         cloudLogs = cloudLogs.filter((l) => new Date(l.timestamp).getTime() >= cutoffTime)
         cloudLogs.unshift(newLogItem)
-        if (cloudLogs.length > MAX_LOG_ENTRIES) {
-          cloudLogs = cloudLogs.slice(0, MAX_LOG_ENTRIES)
+        if (cloudLogs.length > MAX_CLOUD_LOG_ENTRIES) {
+          cloudLogs = cloudLogs.slice(0, MAX_CLOUD_LOG_ENTRIES)
         }
 
         const payloadStr = JSON.stringify(cloudLogs)
@@ -335,30 +336,21 @@ export async function fetchActivityLogs(supabase) {
     cloudLogs = cloudLogs.slice(0, MAX_LOG_ENTRIES)
   }
 
-  // 6. Simpan permanen kembali ke Supabase Cloud jika ada data baru atau pruning
-  if (supabase && (hasNewAbsensiRecords || cloudRowId)) {
+  // 6. Simpan hanya log non-absensi (maks MAX_CLOUD_LOG_ENTRIES) ke baris pengumuman agar hemat egress saat login/absen
+  if (supabase && cloudRowId) {
     try {
-      const payloadStr = JSON.stringify(cloudLogs)
-      if (cloudRowId) {
-        supabase
-          .from('pengumuman')
-          .update({ pesan: payloadStr })
-          .eq('id', cloudRowId)
-          .then(() => {})
-          .catch(() => {})
-      } else if (hasNewAbsensiRecords) {
-        supabase
-          .from('pengumuman')
-          .insert([{
-            pesan: payloadStr,
-            target_type: LOGS_TARGET,
-            target_users: ''
-          }])
-          .then(() => {})
-          .catch(() => {})
-      }
+      const compactCloudLogs = cloudLogs
+        .filter((l) => !String(l.id || '').startsWith('abs-'))
+        .slice(0, MAX_CLOUD_LOG_ENTRIES)
+      const payloadStr = JSON.stringify(compactCloudLogs)
+      supabase
+        .from('pengumuman')
+        .update({ pesan: payloadStr })
+        .eq('id', cloudRowId)
+        .then(() => {})
+        .catch(() => {})
     } catch (saveErr) {
-      console.warn('Failed saving permanent audit logs to cloud:', saveErr)
+      console.warn('Failed saving compact audit logs to cloud:', saveErr)
     }
   }
 

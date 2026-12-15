@@ -36,6 +36,7 @@ import { fetchDeletedAccountsRegistry, isAccountDeleted } from '../../lib/delete
 import { playNotificationSound } from '../../lib/soundNotification'
 import { fetchDeletedAttendanceRegistry, filterActiveAttendance } from '../../lib/deletedAttendanceManager'
 import { saveAttendanceRecord, fetchAttendanceRecords, getTodayUserAttendance } from '../../lib/attendanceCloudManager'
+import { useResolvedPhoto } from '../../lib/photoVaultManager'
 import { recordActivityLog } from '../../lib/activityLogManager'
 import { fetchClassesFromCloud, fetchStudentsFromCloud } from '../../lib/classCloudManager'
 import {
@@ -50,6 +51,7 @@ import {
   getAlternateShiftId,
   isAttendanceLate,
   getLocalDateString,
+  expandShiftDateRange,
   addDailyShiftOverride,
   removeDailyShiftOverride,
   addDailyClockOutOverride,
@@ -269,6 +271,7 @@ export default function DashboardAdmin() {
   // State Penyesuaian Shift Khusus (Kustom Per-Guru / Semua Guru Masuk Siang / Masuk Pagi)
   const [showSpecialShiftModal, setShowSpecialShiftModal] = useState(false)
   const [specialShiftDate, setSpecialShiftDate] = useState(() => getLocalDateString())
+  const [specialShiftEndDate, setSpecialShiftEndDate] = useState(() => getLocalDateString())
   const [specialShiftTargetId, setSpecialShiftTargetId] = useState('custom') // 'custom' | 'shift-genap' | 'shift-ganjil'
   const [specialShiftScope, setSpecialShiftScope] = useState('all') // 'all' | 'selected'
   const [selectedSpecialShiftTeachers, setSelectedSpecialShiftTeachers] = useState([])
@@ -281,6 +284,7 @@ export default function DashboardAdmin() {
   const handleOpenSpecialShiftModal = (dateStr = null) => {
     const targetDate = dateStr || getLocalDateString()
     setSpecialShiftDate(targetDate)
+    setSpecialShiftEndDate(targetDate)
     const existing = shiftSystem.dailyShiftOverrides?.[targetDate]
     if (existing) {
       const isCustom = existing.targetScope === 'custom' || existing.targetShiftId === 'custom' || (existing.customTeacherShifts && Object.keys(existing.customTeacherShifts).length > 0)
@@ -300,8 +304,10 @@ export default function DashboardAdmin() {
     setShowSpecialShiftModal(true)
   }
 
-  const handleSelectSpecialShiftDate = (dStr) => {
+  const handleSelectSpecialShiftDate = (dStr, endStr = null) => {
     setSpecialShiftDate(dStr)
+    const nextEnd = endStr || (specialShiftEndDate >= dStr ? (endStr === null ? dStr : specialShiftEndDate) : dStr)
+    setSpecialShiftEndDate(nextEnd)
     const existing = shiftSystem.dailyShiftOverrides?.[dStr]
     if (existing) {
       const isCustom = existing.targetScope === 'custom' || existing.targetShiftId === 'custom' || (existing.customTeacherShifts && Object.keys(existing.customTeacherShifts).length > 0)
@@ -357,8 +363,10 @@ export default function DashboardAdmin() {
     }
 
     try {
-      await addDailyShiftOverride({
+      const effectiveEnd = specialShiftEndDate >= specialShiftDate ? specialShiftEndDate : specialShiftDate
+      const res = await addDailyShiftOverride({
         dateStr: specialShiftDate,
+        endDateStr: effectiveEnd,
         targetShiftId: specialShiftTargetId, // 'custom' | 'shift-genap' | 'shift-ganjil'
         targetScope: specialShiftTargetId === 'custom' ? 'custom' : specialShiftScope,
         targetTeacherIds: specialShiftScope === 'selected' ? selectedSpecialShiftTeachers : [],
@@ -369,9 +377,11 @@ export default function DashboardAdmin() {
       })
       const fresh = await fetchShiftSystemData(supabase)
       setShiftSystem(fresh)
+      const countDays = res?.appliedDates?.length || 1
+      const rangeInfo = effectiveEnd > specialShiftDate ? `${specialShiftDate} s.d. ${effectiveEnd} (${countDays} hari)` : `tanggal ${specialShiftDate}`
       setSpecialShiftNotice({
         type: 'success',
-        text: `Berhasil mengatur ${defaultLabel} untuk tanggal ${specialShiftDate}!`
+        text: `Berhasil mengatur ${defaultLabel} untuk ${rangeInfo}!`
       })
       setTimeout(() => {
         setSpecialShiftNotice({ type: '', text: '' })
@@ -384,10 +394,14 @@ export default function DashboardAdmin() {
     }
   }
 
-  const handleRemoveSpecialShift = async (dateStr) => {
-    if (!window.confirm(`Batalkan penyesuaian shift khusus untuk tanggal ${dateStr}? Jadwal guru akan kembali normal.`)) return
+  const handleRemoveSpecialShift = async (dateStr, allDatesToClear = null) => {
+    const isBulk = Array.isArray(allDatesToClear) && allDatesToClear.length > 0
+    const msg = isBulk
+      ? `Batalkan seluruh (${allDatesToClear.length} hari) penyesuaian shift khusus terjadwal? Jadwal guru akan kembali normal.`
+      : `Batalkan penyesuaian shift khusus untuk tanggal ${dateStr}? Jadwal guru akan kembali normal.`
+    if (!window.confirm(msg)) return
     try {
-      await removeDailyShiftOverride({ dateStr, supabase })
+      await removeDailyShiftOverride({ dateStr, dateList: isBulk ? allDatesToClear : null, supabase })
       const fresh = await fetchShiftSystemData(supabase)
       setShiftSystem(fresh)
     } catch (e) {
@@ -398,6 +412,7 @@ export default function DashboardAdmin() {
   // State Setel Jam Pulang Khusus (Clock Out Khusus)
   const [showCustomClockOutModal, setShowCustomClockOutModal] = useState(false)
   const [customClockOutDate, setCustomClockOutDate] = useState(() => getLocalDateString())
+  const [customClockOutEndDate, setCustomClockOutEndDate] = useState(() => getLocalDateString())
   const [customClockOutTime, setCustomClockOutTime] = useState('12:00')
   const [customClockOutScope, setCustomClockOutScope] = useState('all') // 'all' | 'shift' | 'selected'
   const [customClockOutShiftId, setCustomClockOutShiftId] = useState('shift-ganjil')
@@ -409,6 +424,7 @@ export default function DashboardAdmin() {
   const handleOpenCustomClockOutModal = (dateStr = null) => {
     const targetDate = dateStr || getLocalDateString()
     setCustomClockOutDate(targetDate)
+    setCustomClockOutEndDate(targetDate)
     const existing = shiftSystem.dailyClockOutOverrides?.[targetDate]
     if (existing) {
       setCustomClockOutTime(existing.customJamPulang || '12:00')
@@ -426,8 +442,10 @@ export default function DashboardAdmin() {
     setShowCustomClockOutModal(true)
   }
 
-  const handleSelectCustomClockOutDate = (dStr) => {
+  const handleSelectCustomClockOutDate = (dStr, endStr = null) => {
     setCustomClockOutDate(dStr)
+    const nextEnd = endStr || dStr
+    setCustomClockOutEndDate(nextEnd)
     const existing = shiftSystem.dailyClockOutOverrides?.[dStr]
     if (existing) {
       setCustomClockOutTime(existing.customJamPulang || '12:00')
@@ -467,8 +485,10 @@ export default function DashboardAdmin() {
     setCustomClockOutNotice({ type: '', text: '' })
 
     try {
-      await addDailyClockOutOverride({
+      const effectiveEnd = customClockOutEndDate >= customClockOutDate ? customClockOutEndDate : customClockOutDate
+      const res = await addDailyClockOutOverride({
         dateStr: customClockOutDate,
+        endDateStr: effectiveEnd,
         customJamPulang: customClockOutTime,
         targetScope: customClockOutScope,
         targetShiftId: customClockOutScope === 'shift' ? customClockOutShiftId : '',
@@ -478,9 +498,11 @@ export default function DashboardAdmin() {
       })
       const fresh = await fetchShiftSystemData(supabase)
       setShiftSystem(fresh)
+      const countDays = res?.appliedDates?.length || 1
+      const rangeInfo = effectiveEnd > customClockOutDate ? `${customClockOutDate} s.d. ${effectiveEnd} (${countDays} hari)` : `tanggal ${customClockOutDate}`
       setCustomClockOutNotice({
         type: 'success',
-        text: `Setel jam pulang khusus ${customClockOutTime} WITA untuk tanggal ${customClockOutDate} berhasil disimpan!`
+        text: `Setel jam pulang khusus ${customClockOutTime} WITA untuk ${rangeInfo} berhasil disimpan!`
       })
       setTimeout(() => {
         setCustomClockOutNotice({ type: '', text: '' })
@@ -528,6 +550,7 @@ export default function DashboardAdmin() {
   const [showExportModal, setShowExportModal] = useState(false)
   const [exportPreviewData, setExportPreviewData] = useState({ columns: [], rows: [] })
   const [selectedDetailPhoto, setSelectedDetailPhoto] = useState(null)
+  const { resolvedSrc: resolvedDetailPhotoSrc, loadingPhoto: loadingDetailPhoto } = useResolvedPhoto(selectedDetailPhoto?.photo, supabase)
   
   const isTugasLuar = (item) => {
     return Boolean(
@@ -1459,8 +1482,10 @@ Apakah Anda yakin untuk melanjutkan penghapusan?`
     const { data, error } = await supabase
       .from('pengumuman')
       .select('*')
+      .not('target_type', 'like', '__%')
+      .not('target_type', 'like', 'SYSTEM_%')
       .order('created_at', { ascending: false })
-      .limit(100)
+      .limit(50)
     if (!error && data) {
       const filtered = data.filter(p => {
         const tt = (p.target_type || '').trim()
@@ -5495,10 +5520,10 @@ Apakah Anda yakin untuk melanjutkan penghapusan?`
                     </div>
                     <div>
                       <h3 style={{ margin: 0, fontSize: '1.15rem', fontWeight: 800, color: '#1E293B' }}>
-                        Setel Shift Khusus Harian
+                        Setel Shift Khusus (Harian / Mingguan)
                       </h3>
                       <p style={{ margin: 0, fontSize: '0.76rem', color: '#64748B' }}>
-                        Berlaku hanya di tanggal tertentu (keesokan harinya otomatis kembali normal)
+                        Bisa diatur 1 hari, beberapa hari, atau 1 minggu penuh (otomatis normal kembali setelah selesai)
                       </p>
                     </div>
                   </div>
@@ -5530,78 +5555,184 @@ Apakah Anda yakin untuk melanjutkan penghapusan?`
 
                 {/* Form Fields */}
                 <div style={{ overflowY: 'auto', flex: 1, display: 'flex', flexDirection: 'column', gap: '1.15rem', paddingRight: '4px' }}>
-                  {/* Step 1: Pilih Tanggal */}
+                  {/* Step 1: Pilih Tanggal / Rentang Hari */}
                   <div>
                     <label style={{ display: 'block', fontSize: '0.82rem', fontWeight: 800, color: '#334155', marginBottom: '0.45rem' }}>
-                      1. Pilih Tanggal Pelaksanaan:
+                      1. Pilih Tanggal atau Rentang Hari Pelaksanaan:
                     </label>
-                    <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginBottom: '0.65rem' }}>
-                      <button
-                        type="button"
-                        onClick={() => handleSelectSpecialShiftDate(todayStr)}
-                        style={{
-                          padding: '0.45rem 0.85rem',
-                          borderRadius: '8px',
-                          border: specialShiftDate === todayStr ? '2px solid #0284C7' : '1px solid #CBD5E1',
-                          background: specialShiftDate === todayStr ? '#E0F2FE' : '#F8FAFC',
-                          color: specialShiftDate === todayStr ? '#0369A1' : '#475569',
-                          fontSize: '0.76rem',
-                          fontWeight: 700,
-                          cursor: 'pointer'
-                        }}
-                      >
-                        Hari Ini ({todayStr})
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleSelectSpecialShiftDate(tomorrowStr)}
-                        style={{
-                          padding: '0.45rem 0.85rem',
-                          borderRadius: '8px',
-                          border: specialShiftDate === tomorrowStr ? '2px solid #0284C7' : '1px solid #CBD5E1',
-                          background: specialShiftDate === tomorrowStr ? '#E0F2FE' : '#F8FAFC',
-                          color: specialShiftDate === tomorrowStr ? '#0369A1' : '#475569',
-                          fontSize: '0.76rem',
-                          fontWeight: 700,
-                          cursor: 'pointer'
-                        }}
-                      >
-                        Besok ({tomorrowStr})
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleSelectSpecialShiftDate(lusaStr)}
-                        style={{
-                          padding: '0.45rem 0.85rem',
-                          borderRadius: '8px',
-                          border: specialShiftDate === lusaStr ? '2px solid #0284C7' : '1px solid #CBD5E1',
-                          background: specialShiftDate === lusaStr ? '#E0F2FE' : '#F8FAFC',
-                          color: specialShiftDate === lusaStr ? '#0369A1' : '#475569',
-                          fontSize: '0.76rem',
-                          fontWeight: 700,
-                          cursor: 'pointer'
-                        }}
-                      >
-                        Lusa ({lusaStr})
-                      </button>
-                    </div>
+                    {(() => {
+                      const addDaysFrom = (baseStr, offsetDays) => {
+                        const [y, m, d] = (baseStr || todayStr).split('-').map(Number)
+                        const dt = new Date(y, m - 1, d)
+                        dt.setDate(dt.getDate() + offsetDays)
+                        return getLocalDateString(dt)
+                      }
+                      const threeDaysEnd = addDaysFrom(specialShiftDate || todayStr, 2)
+                      const oneWeekEnd = addDaysFrom(specialShiftDate || todayStr, 6)
 
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                      <input
-                        type="date"
-                        value={specialShiftDate}
-                        onChange={(e) => handleSelectSpecialShiftDate(e.target.value)}
-                        style={{
-                          flex: 1,
-                          padding: '0.65rem 0.85rem',
-                          borderRadius: '10px',
-                          border: '1.5px solid #CBD5E1',
-                          fontSize: '0.85rem',
-                          fontWeight: 700,
-                          color: '#1E293B'
-                        }}
-                      />
-                    </div>
+                      // Hitung Senin s.d. Sabtu pekan depan
+                      const nowDt = new Date()
+                      const dayOfWk = nowDt.getDay() // 0=Minggu, 1=Senin..6=Sabtu
+                      const daysToNextMon = dayOfWk === 0 ? 1 : (8 - dayOfWk)
+                      const nextMonDt = new Date(nowDt.getFullYear(), nowDt.getMonth(), nowDt.getDate() + daysToNextMon)
+                      const nextSatDt = new Date(nextMonDt.getFullYear(), nextMonDt.getMonth(), nextMonDt.getDate() + 5)
+                      const nextMonStr = getLocalDateString(nextMonDt)
+                      const nextSatStr = getLocalDateString(nextSatDt)
+
+                      const activeRangeDates = expandShiftDateRange(specialShiftDate, specialShiftEndDate)
+                      const isSingleDay = !specialShiftEndDate || specialShiftEndDate <= specialShiftDate
+
+                      return (
+                        <>
+                          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginBottom: '0.65rem' }}>
+                            <button
+                              type="button"
+                              onClick={() => handleSelectSpecialShiftDate(todayStr, todayStr)}
+                              style={{
+                                padding: '0.42rem 0.78rem',
+                                borderRadius: '8px',
+                                border: (specialShiftDate === todayStr && isSingleDay) ? '2px solid #0284C7' : '1px solid #CBD5E1',
+                                background: (specialShiftDate === todayStr && isSingleDay) ? '#E0F2FE' : '#F8FAFC',
+                                color: (specialShiftDate === todayStr && isSingleDay) ? '#0369A1' : '#475569',
+                                fontSize: '0.74rem',
+                                fontWeight: 700,
+                                cursor: 'pointer'
+                              }}
+                            >
+                              Hari Ini
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleSelectSpecialShiftDate(tomorrowStr, tomorrowStr)}
+                              style={{
+                                padding: '0.42rem 0.78rem',
+                                borderRadius: '8px',
+                                border: (specialShiftDate === tomorrowStr && isSingleDay) ? '2px solid #0284C7' : '1px solid #CBD5E1',
+                                background: (specialShiftDate === tomorrowStr && isSingleDay) ? '#E0F2FE' : '#F8FAFC',
+                                color: (specialShiftDate === tomorrowStr && isSingleDay) ? '#0369A1' : '#475569',
+                                fontSize: '0.74rem',
+                                fontWeight: 700,
+                                cursor: 'pointer'
+                              }}
+                            >
+                              Besok
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setSpecialShiftEndDate(threeDaysEnd)}
+                              style={{
+                                padding: '0.42rem 0.78rem',
+                                borderRadius: '8px',
+                                border: specialShiftEndDate === threeDaysEnd ? '2px solid #0284C7' : '1px solid #CBD5E1',
+                                background: specialShiftEndDate === threeDaysEnd ? '#E0F2FE' : '#F8FAFC',
+                                color: specialShiftEndDate === threeDaysEnd ? '#0369A1' : '#475569',
+                                fontSize: '0.74rem',
+                                fontWeight: 700,
+                                cursor: 'pointer'
+                              }}
+                            >
+                              📅 3 Hari
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setSpecialShiftEndDate(oneWeekEnd)}
+                              style={{
+                                padding: '0.42rem 0.78rem',
+                                borderRadius: '8px',
+                                border: specialShiftEndDate === oneWeekEnd ? '2px solid #0284C7' : '1px solid #CBD5E1',
+                                background: specialShiftEndDate === oneWeekEnd ? '#E0F2FE' : '#F8FAFC',
+                                color: specialShiftEndDate === oneWeekEnd ? '#0369A1' : '#475569',
+                                fontSize: '0.74rem',
+                                fontWeight: 700,
+                                cursor: 'pointer'
+                              }}
+                            >
+                              🗓️ Seminggu (7 Hari)
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleSelectSpecialShiftDate(nextMonStr, nextSatStr)}
+                              style={{
+                                padding: '0.42rem 0.78rem',
+                                borderRadius: '8px',
+                                border: (specialShiftDate === nextMonStr && specialShiftEndDate === nextSatStr) ? '2px solid #4F46E5' : '1px solid #CBD5E1',
+                                background: (specialShiftDate === nextMonStr && specialShiftEndDate === nextSatStr) ? '#EEF2FF' : '#F8FAFC',
+                                color: (specialShiftDate === nextMonStr && specialShiftEndDate === nextSatStr) ? '#4338CA' : '#475569',
+                                fontSize: '0.74rem',
+                                fontWeight: 700,
+                                cursor: 'pointer'
+                              }}
+                            >
+                              📆 Pekan Depan (Sen–Sab)
+                            </button>
+                          </div>
+
+                          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+                            <div>
+                              <span style={{ display: 'block', fontSize: '0.72rem', fontWeight: 700, color: '#64748B', marginBottom: '3px' }}>
+                                Dari Tanggal (Mulai):
+                              </span>
+                              <input
+                                type="date"
+                                value={specialShiftDate}
+                                onChange={(e) => {
+                                  const val = e.target.value
+                                  setSpecialShiftDate(val)
+                                  if (!specialShiftEndDate || specialShiftEndDate < val) {
+                                    setSpecialShiftEndDate(val)
+                                  }
+                                }}
+                                style={{
+                                  width: '100%',
+                                  padding: '0.6rem 0.75rem',
+                                  borderRadius: '10px',
+                                  border: '1.5px solid #CBD5E1',
+                                  fontSize: '0.83rem',
+                                  fontWeight: 700,
+                                  color: '#1E293B'
+                                }}
+                              />
+                            </div>
+                            <div>
+                              <span style={{ display: 'block', fontSize: '0.72rem', fontWeight: 700, color: '#64748B', marginBottom: '3px' }}>
+                                Sampai Tanggal (Selesai):
+                              </span>
+                              <input
+                                type="date"
+                                value={specialShiftEndDate || specialShiftDate}
+                                min={specialShiftDate}
+                                onChange={(e) => setSpecialShiftEndDate(e.target.value)}
+                                style={{
+                                  width: '100%',
+                                  padding: '0.6rem 0.75rem',
+                                  borderRadius: '10px',
+                                  border: '1.5px solid #0284C7',
+                                  fontSize: '0.83rem',
+                                  fontWeight: 700,
+                                  color: '#0369A1',
+                                  background: !isSingleDay ? '#F0F9FF' : '#FFFFFF'
+                                }}
+                              />
+                            </div>
+                          </div>
+
+                          <div style={{
+                            marginTop: '0.5rem',
+                            padding: '0.45rem 0.75rem',
+                            borderRadius: '8px',
+                            background: '#F0F9FF',
+                            border: '1px solid #BAE6FD',
+                            fontSize: '0.74rem',
+                            color: '#0369A1',
+                            fontWeight: 700
+                          }}>
+                            {isSingleDay
+                              ? `📅 Berlaku 1 Hari pada tanggal ${specialShiftDate}`
+                              : `🗓️ Berlaku ${activeRangeDates.length} Hari Kerja (${specialShiftDate} s.d. ${specialShiftEndDate}) • Hari Minggu otomatis dilewati`}
+                          </div>
+                        </>
+                      )
+                    })()}
                   </div>
 
                   {/* Step 2: Pilih Target Shift Khusus */}
@@ -6127,8 +6258,28 @@ Apakah Anda yakin untuk melanjutkan penghapusan?`
                   {/* Step 6: Daftar Penyesuaian Terjadwal */}
                   {allDates.length > 0 && (
                     <div style={{ borderTop: '1px solid #E2E8F0', paddingTop: '0.85rem' }}>
-                      <div style={{ fontSize: '0.78rem', fontWeight: 800, color: '#475569', marginBottom: '0.45rem' }}>
-                        Daftar Penyesuaian Terjadwal:
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.45rem' }}>
+                        <div style={{ fontSize: '0.78rem', fontWeight: 800, color: '#475569' }}>
+                          Daftar Penyesuaian Terjadwal ({allDates.length} Hari):
+                        </div>
+                        {allDates.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveSpecialShift(null, allDates)}
+                            style={{
+                              background: '#FEF2F2',
+                              border: '1px solid #FECACA',
+                              color: '#DC2626',
+                              borderRadius: '6px',
+                              padding: '2px 8px',
+                              fontSize: '0.7rem',
+                              fontWeight: 800,
+                              cursor: 'pointer'
+                            }}
+                          >
+                            Hapus Semua ({allDates.length})
+                          </button>
+                        )}
                       </div>
                       <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
                         {allDates.map(dKey => {
@@ -6361,50 +6512,110 @@ Apakah Anda yakin untuk melanjutkan penghapusan?`
 
                 {/* Form Body */}
                 <div style={{ overflowY: 'auto', flex: 1, display: 'flex', flexDirection: 'column', gap: '1.15rem', paddingRight: '4px' }}>
-                  {/* Step 1: Tanggal Berlaku */}
+                  {/* Step 1: Tanggal / Rentang Berlaku (Setel Jam Pulang Khusus) */}
                   <div>
                     <label style={{ display: 'block', fontSize: '0.82rem', fontWeight: 800, color: '#334155', marginBottom: '0.45rem' }}>
-                      1. Pilih Tanggal Berlaku:
+                      1. Pilih Tanggal atau Rentang Hari Berlaku:
                     </label>
-                    <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginBottom: '0.65rem' }}>
-                      {[
-                        { label: `Hari Ini (${todayStr})`, value: todayStr },
-                        { label: `Besok (${tomorrowStr})`, value: tomorrowStr },
-                        { label: `Lusa (${lusaStr})`, value: lusaStr }
-                      ].map(btn => (
-                        <button
-                          key={btn.value}
-                          type="button"
-                          onClick={() => handleSelectCustomClockOutDate(btn.value)}
-                          style={{
-                            padding: '0.45rem 0.85rem',
-                            borderRadius: '8px',
-                            border: customClockOutDate === btn.value ? '2px solid #059669' : '1px solid #CBD5E1',
-                            background: customClockOutDate === btn.value ? '#D1FAE5' : '#F8FAFC',
-                            color: customClockOutDate === btn.value ? '#065F46' : '#475569',
-                            fontSize: '0.76rem',
-                            fontWeight: 700,
-                            cursor: 'pointer'
-                          }}
-                        >
-                          {btn.label}
-                        </button>
-                      ))}
-                    </div>
-                    <input
-                      type="date"
-                      value={customClockOutDate}
-                      onChange={(e) => handleSelectCustomClockOutDate(e.target.value)}
-                      style={{
-                        width: '100%',
-                        padding: '0.65rem 0.85rem',
-                        borderRadius: '10px',
-                        border: '1.5px solid #CBD5E1',
-                        fontSize: '0.85rem',
-                        fontWeight: 700,
-                        color: '#1E293B'
-                      }}
-                    />
+                    {(() => {
+                      const addDaysClock = (baseStr, offsetDays) => {
+                        const [y, m, d] = (baseStr || todayStr).split('-').map(Number)
+                        const dt = new Date(y, m - 1, d)
+                        dt.setDate(dt.getDate() + offsetDays)
+                        return getLocalDateString(dt)
+                      }
+                      const threeEnd = addDaysClock(customClockOutDate || todayStr, 2)
+                      const weekEnd = addDaysClock(customClockOutDate || todayStr, 6)
+                      const isSingle = !customClockOutEndDate || customClockOutEndDate <= customClockOutDate
+                      const rangeDates = expandShiftDateRange(customClockOutDate, customClockOutEndDate)
+
+                      return (
+                        <>
+                          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginBottom: '0.65rem' }}>
+                            {[
+                              { label: 'Hari Ini', start: todayStr, end: todayStr },
+                              { label: 'Besok', start: tomorrowStr, end: tomorrowStr },
+                              { label: '📅 3 Hari', start: customClockOutDate || todayStr, end: threeEnd },
+                              { label: '🗓️ Seminggu', start: customClockOutDate || todayStr, end: weekEnd }
+                            ].map((btn, bIdx) => {
+                              const active = customClockOutDate === btn.start && (customClockOutEndDate || customClockOutDate) === btn.end
+                              return (
+                                <button
+                                  key={bIdx}
+                                  type="button"
+                                  onClick={() => handleSelectCustomClockOutDate(btn.start, btn.end)}
+                                  style={{
+                                    padding: '0.42rem 0.78rem',
+                                    borderRadius: '8px',
+                                    border: active ? '2px solid #059669' : '1px solid #CBD5E1',
+                                    background: active ? '#D1FAE5' : '#F8FAFC',
+                                    color: active ? '#065F46' : '#475569',
+                                    fontSize: '0.74rem',
+                                    fontWeight: 700,
+                                    cursor: 'pointer'
+                                  }}
+                                >
+                                  {btn.label}
+                                </button>
+                              )
+                            })}
+                          </div>
+                          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+                            <div>
+                              <span style={{ display: 'block', fontSize: '0.72rem', fontWeight: 700, color: '#64748B', marginBottom: '3px' }}>
+                                Dari Tanggal:
+                              </span>
+                              <input
+                                type="date"
+                                value={customClockOutDate}
+                                onChange={(e) => {
+                                  const val = e.target.value
+                                  setCustomClockOutDate(val)
+                                  if (!customClockOutEndDate || customClockOutEndDate < val) {
+                                    setCustomClockOutEndDate(val)
+                                  }
+                                }}
+                                style={{
+                                  width: '100%',
+                                  padding: '0.6rem 0.75rem',
+                                  borderRadius: '10px',
+                                  border: '1.5px solid #CBD5E1',
+                                  fontSize: '0.83rem',
+                                  fontWeight: 700,
+                                  color: '#1E293B'
+                                }}
+                              />
+                            </div>
+                            <div>
+                              <span style={{ display: 'block', fontSize: '0.72rem', fontWeight: 700, color: '#64748B', marginBottom: '3px' }}>
+                                Sampai Tanggal:
+                              </span>
+                              <input
+                                type="date"
+                                value={customClockOutEndDate || customClockOutDate}
+                                min={customClockOutDate}
+                                onChange={(e) => setCustomClockOutEndDate(e.target.value)}
+                                style={{
+                                  width: '100%',
+                                  padding: '0.6rem 0.75rem',
+                                  borderRadius: '10px',
+                                  border: '1.5px solid #10B981',
+                                  fontSize: '0.83rem',
+                                  fontWeight: 700,
+                                  color: '#065F46',
+                                  background: !isSingle ? '#ECFDF5' : '#FFFFFF'
+                                }}
+                              />
+                            </div>
+                          </div>
+                          {!isSingle && (
+                            <div style={{ marginTop: '0.45rem', fontSize: '0.73rem', fontWeight: 700, color: '#047857' }}>
+                              🗓️ Berlaku {rangeDates.length} Hari Kerja ({customClockOutDate} s.d. {customClockOutEndDate})
+                            </div>
+                          )}
+                        </>
+                      )
+                    })()}
                   </div>
 
                   {/* Step 2: Jam Pulang Khusus */}
@@ -8024,19 +8235,25 @@ Apakah Anda yakin untuk melanjutkan penghapusan?`
             </div>
 
             {/* Foto WebP Pratinjau Detail */}
-            <div style={{ position: 'relative', borderRadius: '14px', overflow: 'hidden', background: '#0F172A', textAlign: 'center', marginBottom: '1rem', border: '1px solid #E2E8F0', boxShadow: 'inset 0 2px 4px rgba(0,0,0,0.1)' }}>
-              <img
-                src={selectedDetailPhoto.photo}
-                alt="Dokumentasi Tugas Luar"
-                style={{
-                  maxHeight: '380px',
-                  width: 'auto',
-                  maxWidth: '100%',
-                  objectFit: 'contain',
-                  display: 'block',
-                  margin: '0 auto'
-                }}
-              />
+            <div style={{ position: 'relative', borderRadius: '14px', overflow: 'hidden', background: '#0F172A', textAlign: 'center', marginBottom: '1rem', border: '1px solid #E2E8F0', boxShadow: 'inset 0 2px 4px rgba(0,0,0,0.1)', minHeight: '140px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+              {loadingDetailPhoto ? (
+                <div style={{ color: '#94A3B8', fontSize: '0.82rem', padding: '2rem' }}>Memuat foto bukti...</div>
+              ) : resolvedDetailPhotoSrc ? (
+                <img
+                  src={resolvedDetailPhotoSrc}
+                  alt="Dokumentasi Tugas Luar"
+                  style={{
+                    maxHeight: '380px',
+                    width: 'auto',
+                    maxWidth: '100%',
+                    objectFit: 'contain',
+                    display: 'block',
+                    margin: '0 auto'
+                  }}
+                />
+              ) : (
+                <div style={{ color: '#94A3B8', fontSize: '0.82rem', padding: '2rem' }}>Foto tidak tersedia</div>
+              )}
               <div style={{ position: 'absolute', bottom: '8px', right: '8px', background: 'rgba(0,0,0,0.6)', color: 'white', padding: '0.2rem 0.5rem', borderRadius: '6px', fontSize: '0.7rem', fontWeight: 'bold' }}>
                 WebP High Efficiency
               </div>
@@ -8077,7 +8294,7 @@ Apakah Anda yakin untuk melanjutkan penghapusan?`
             {/* Aksi Modal: Unduh & Tutup */}
             <div style={{ display: 'flex', gap: '0.75rem' }}>
               <a
-                href={selectedDetailPhoto.photo}
+                href={resolvedDetailPhotoSrc || '#'}
                 download={`Bukti_TugasLuar_${selectedDetailPhoto.absensi?.profiles?.full_name || 'Guru'}_${selectedDetailPhoto.absensi?.tanggal}.webp`}
                 className="btn"
                 style={{

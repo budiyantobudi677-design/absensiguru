@@ -396,7 +396,7 @@ export default function DashboardPengembang() {
   }
 
   const handleResetQuota = async (targetUser) => {
-    if (!window.confirm(`Reset bonus top-up presensi khusus untuk ${targetUser.full_name || targetUser.email}? (Kuota dasar tetap 2x)`)) return
+    if (!window.confirm(`Reset bonus top-up presensi khusus untuk ${targetUser.full_name || targetUser.email}? (Kuota dasar tetap ${BASE_ADMIN_OVERRIDE_QUOTA}x)`)) return
     setQuotaActionMsg({ type: '', text: '' })
     try {
       await resetUserOverrideQuota(supabase, { userId: targetUser.id })
@@ -1926,7 +1926,7 @@ Apakah Anda yakin untuk melanjutkan penghapusan akun ${roleLabel} ini?`
                     </span>
                   </div>
                   <p style={{ margin: 0, fontSize: '0.82rem', color: '#94A3B8' }}>
-                    Atur kuota khusus untuk Guru, Tendik, Admin & Kepsek. Jatah default adalah <strong>2x per bulan</strong> langsung oleh Admin, izin persetujuan Kepala Sekolah maksimal <strong>3x per bulan</strong>, dan Pengembang dapat memberikan kuota tambahan (Top-Up).
+                    Atur kuota khusus untuk Guru, Tendik, Admin & Kepsek. Jatah default adalah <strong>{BASE_ADMIN_OVERRIDE_QUOTA}x per bulan</strong> langsung oleh Admin, izin persetujuan Kepala Sekolah maksimal <strong>3x per bulan</strong>, dan Pengembang dapat memberikan kuota tambahan (Top-Up).
                   </p>
                 </div>
 

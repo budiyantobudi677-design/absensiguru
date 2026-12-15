@@ -14,7 +14,7 @@ export const OVERRIDE_FEATURE_FLAG_TARGET = '__ADMIN_ATTENDANCE_OVERRIDE_ENABLED
 export const OVERRIDE_QUOTA_TARGET = '__SYSTEM_OVERRIDE_QUOTA__'
 export const KEPSEK_APPROVAL_TARGET = '__KEPSEK_OVERRIDE_APPROVAL_REQUEST__'
 
-export const BASE_ADMIN_OVERRIDE_QUOTA = 2
+export const BASE_ADMIN_OVERRIDE_QUOTA = 6
 export const MAX_KEPSEK_APPROVAL_QUOTA = 3
 
 const LOCAL_STORAGE_TOKEN_KEY = 'panrita_admin_override_token'
@@ -582,7 +582,7 @@ export async function getUserOverrideStats(supabase, teacherId, targetDateStr) {
       canExecuteDirectly = false
       canRequestKepsek = true
       isExhausted = false
-      message = 'Kuota Presensi Khusus Habis (Sudah digunakan 2x). Memerlukan persetujuan di akun Kepala Sekolah.'
+      message = `Kuota Presensi Khusus Habis (Sudah digunakan ${adminLimit}x). Memerlukan persetujuan di akun Kepala Sekolah.`
     } else {
       level = 3
       canExecuteDirectly = false

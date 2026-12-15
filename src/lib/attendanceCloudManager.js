@@ -3,6 +3,7 @@
 // Menjamin 100% terkoneksi antar akun (Admin, Kepsek, Tendik, Guru) & bebas hambatan RLS Supabase di APK, Web, dan Mobile.
 
 import { fetchDeletedAttendanceRegistry, filterActiveAttendance } from './deletedAttendanceManager'
+import { isolateInlineBase64InKeterangan } from './photoVaultManager'
 
 export const SYSTEM_ATTENDANCE_DATE_PREFIX = '__SYSTEM_ATTENDANCE_DATE_'
 export const SYSTEM_ATTENDANCE_LATEST_TARGET = '__SYSTEM_ATTENDANCE_LATEST__'
@@ -59,6 +60,9 @@ export async function saveAttendanceRecord({
   if (!userId) {
     throw new Error('User ID wajib diisi untuk mencatat presensi.')
   }
+
+  // Isolasi Base64 foto/surat ke On-Demand Photo Vault agar baris absensi & pengumuman tetap super ringan (<1 KB)
+  keterangan = await isolateInlineBase64InKeterangan(keterangan, supabase)
 
   const effectiveStatus = (jenis === 'sakit' || jenis === 'izin') ? jenis : (status || 'hadir')
   const effectiveWaktuMasuk = waktuMasuk || now
@@ -396,10 +400,10 @@ export async function saveAttendanceRecord({
           } catch {}
         }
 
-        // Hapus versi lama record ini di list terbaru
+        // Hapus versi lama record ini di list terbaru & batasi 60 item agar hemat egress
         latestList = latestList.filter(item => !(item.user_id === userId && item.tanggal === today))
         latestList.unshift(dateMap[userId])
-        if (latestList.length > 250) latestList = latestList.slice(0, 250)
+        if (latestList.length > 60) latestList = latestList.slice(0, 60)
 
         const latestStr = JSON.stringify(latestList)
         if (latestRowId) {
@@ -435,7 +439,8 @@ export async function fetchAttendanceRecords({
   bulan = '', // 'YYYY-MM'
   tahun = '', // 'YYYY'
   semester = 'ganjil', // 'ganjil' | 'genap'
-  profiles = []
+  profiles = [],
+  userId = null
 }) {
   let dbRows = []
   let cloudRows = []
@@ -470,6 +475,10 @@ export async function fetchAttendanceRecords({
     try {
       let query = supabase.from('absensi').select('*, profiles(full_name, email, foto_profil, jabatan, nip)')
 
+      if (userId) {
+        query = query.eq('user_id', userId)
+      }
+
       if (laporanTipe === 'harian') {
         query = query.eq('tanggal', tanggal)
       } else {
@@ -500,12 +509,13 @@ export async function fetchAttendanceRecords({
           try {
             const parsed = JSON.parse(cData[0].pesan || '{}')
             if (parsed && typeof parsed === 'object') {
-              cloudRows.push(...Object.values(parsed))
+              const vals = userId ? (parsed[userId] ? [parsed[userId]] : []) : Object.values(parsed)
+              cloudRows.push(...vals)
             }
           } catch {}
         }
       } else {
-        // Ambil multi-hari untuk bulanan / semester
+        // Ambil multi-hari untuk bulanan / semester (tanpa mengunduh ulang __SYSTEM_ATTENDANCE_LATEST__ agar hemat egress)
         const targetPrefix = laporanTipe === 'bulanan' 
           ? `${SYSTEM_ATTENDANCE_DATE_PREFIX}${bulan || tanggal.slice(0, 7)}`
           : `${SYSTEM_ATTENDANCE_DATE_PREFIX}${tahun || tanggal.slice(0, 4)}`
@@ -521,7 +531,8 @@ export async function fetchAttendanceRecords({
             try {
               const parsed = JSON.parse(item.pesan || '{}')
               if (parsed && typeof parsed === 'object') {
-                Object.values(parsed).forEach(r => {
+                const vals = userId ? (parsed[userId] ? [parsed[userId]] : []) : Object.values(parsed)
+                vals.forEach(r => {
                   if (r.tanggal >= filterStart && r.tanggal <= filterEnd) {
                     cloudRows.push(r)
                   }
@@ -530,26 +541,6 @@ export async function fetchAttendanceRecords({
             } catch {}
           })
         }
-
-        // Cek juga ringkasan LATEST
-        try {
-          const { data: latestData } = await supabase
-            .from('pengumuman')
-            .select('pesan')
-            .eq('target_type', SYSTEM_ATTENDANCE_LATEST_TARGET)
-            .limit(1)
-
-          if (latestData && latestData.length > 0) {
-            const pList = JSON.parse(latestData[0].pesan || '[]')
-            if (Array.isArray(pList)) {
-              pList.forEach(r => {
-                if (r.tanggal >= filterStart && r.tanggal <= filterEnd) {
-                  cloudRows.push(r)
-                }
-              })
-            }
-          }
-        } catch {}
       }
     } catch (e) {
       console.warn('[AttendanceCloudManager] Cloud Mirroring fetch handled:', e)

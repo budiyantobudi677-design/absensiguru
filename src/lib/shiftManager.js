@@ -379,11 +379,41 @@ export async function saveTeacherShiftAssignment({ teacherId, assignmentData, su
 }
 
 /**
- * Menambahkan atau memperbarui override shift harian khusus untuk tanggal tertentu
- * Misalnya: Semua Guru Masuk Pagi pada tanggal YYYY-MM-DD
+ * Menghasilkan daftar tanggal YYYY-MM-DD dari startDateStr s.d. endDateStr (inklusif)
+ * Jika rentang > 1 hari, hari Minggu (getDay() === 0) otomatis dilewati agar tetap libur.
+ */
+export function expandShiftDateRange(startDateStr, endDateStr = null) {
+  if (!startDateStr) return []
+  const finalEnd = endDateStr && endDateStr >= startDateStr ? endDateStr : startDateStr
+  if (finalEnd === startDateStr) return [startDateStr]
+
+  const [sy, sm, sd] = startDateStr.split('-').map(Number)
+  const [ey, em, ed] = finalEnd.split('-').map(Number)
+  if (!sy || !sm || !sd || !ey || !em || !ed) return [startDateStr]
+
+  const cur = new Date(sy, sm - 1, sd)
+  const end = new Date(ey, em - 1, ed)
+  const result = []
+  let guard = 0
+
+  while (cur <= end && guard < 90) {
+    if (cur.getDay() !== 0) {
+      result.push(getLocalDateString(cur))
+    }
+    cur.setDate(cur.getDate() + 1)
+    guard++
+  }
+
+  return result.length > 0 ? result : [startDateStr]
+}
+
+/**
+ * Menambahkan atau memperbarui override shift harian khusus untuk 1 tanggal atau rentang beberapa hari / seminggu
+ * Misalnya: Semua Guru Masuk Pagi pada tanggal YYYY-MM-DD s.d. YYYY-MM-DD
  */
 export async function addDailyShiftOverride({
-  dateStr, // YYYY-MM-DD
+  dateStr, // YYYY-MM-DD (Tanggal Mulai)
+  endDateStr = null, // YYYY-MM-DD (Tanggal Selesai - Opsional untuk beberapa hari / seminggu)
   targetShiftId = 'shift-ganjil', // 'shift-ganjil' | 'shift-genap' | 'custom'
   targetScope = 'all', // 'all' | 'selected' | 'custom'
   targetTeacherIds = [], // Array of teacher UUIDs jika targetScope === 'selected'
@@ -402,34 +432,42 @@ export async function addDailyShiftOverride({
     ? 'Penyesuaian Shift Kustom (Bagi Pagi & Siang)'
     : (isSiang ? 'Masuk Siang (Penyesuaian Khusus)' : 'Masuk Pagi (Penyesuaian Khusus)')
 
-  overrides[dateStr] = {
-    date: dateStr,
-    targetShiftId: isCustom ? 'custom' : (targetShiftId || 'shift-ganjil'),
-    targetScope: isCustom ? 'custom' : (targetScope || 'all'),
-    targetTeacherIds: Array.isArray(targetTeacherIds) ? targetTeacherIds : [],
-    customTeacherShifts: isCustom && customTeacherShifts && typeof customTeacherShifts === 'object' ? customTeacherShifts : {},
-    reason: reason ? reason.trim() : defaultReason,
-    createdBy: createdBy || 'Administrator',
-    createdAt: new Date().toISOString()
-  }
+  const targetDates = expandShiftDateRange(dateStr, endDateStr)
+  const nowIso = new Date().toISOString()
 
-  return await saveShiftSystemData({
+  targetDates.forEach(dKey => {
+    overrides[dKey] = {
+      date: dKey,
+      targetShiftId: isCustom ? 'custom' : (targetShiftId || 'shift-ganjil'),
+      targetScope: isCustom ? 'custom' : (targetScope || 'all'),
+      targetTeacherIds: Array.isArray(targetTeacherIds) ? targetTeacherIds : [],
+      customTeacherShifts: isCustom && customTeacherShifts && typeof customTeacherShifts === 'object' ? customTeacherShifts : {},
+      reason: reason ? reason.trim() : defaultReason,
+      createdBy: createdBy || 'Administrator',
+      createdAt: nowIso
+    }
+  })
+
+  const res = await saveShiftSystemData({
     shifts: current.shifts,
     assignments: current.assignments,
     dailyShiftOverrides: overrides
   }, supabase)
+
+  return { ...res, appliedDates: targetDates }
 }
 
 /**
- * Menghapus/Membatalkan override shift harian khusus untuk tanggal tertentu
+ * Menghapus/Membatalkan override shift harian khusus untuk 1 tanggal atau daftar beberapa tanggal
  */
-export async function removeDailyShiftOverride({ dateStr, supabase }) {
-  if (!dateStr) return { success: false }
+export async function removeDailyShiftOverride({ dateStr, dateList = null, supabase }) {
+  const targets = Array.isArray(dateList) && dateList.length > 0 ? dateList : (dateStr ? [dateStr] : [])
+  if (targets.length === 0) return { success: false }
   const current = await fetchShiftSystemData(supabase)
   const overrides = { ...(current.dailyShiftOverrides || {}) }
-  if (overrides[dateStr]) {
-    delete overrides[dateStr]
-  }
+  targets.forEach(d => {
+    if (overrides[d]) delete overrides[d]
+  })
 
   return await saveShiftSystemData({
     shifts: current.shifts,
@@ -439,10 +477,11 @@ export async function removeDailyShiftOverride({ dateStr, supabase }) {
 }
 
 /**
- * Menambahkan atau memperbarui override jam pulang (Clock Out) khusus pada tanggal tertentu
+ * Menambahkan atau memperbarui override jam pulang (Clock Out) khusus pada 1 tanggal atau rentang tanggal
  */
 export async function addDailyClockOutOverride({
   dateStr,
+  endDateStr = null,
   customJamPulang,
   targetScope = 'all', // 'all' | 'shift' | 'selected'
   targetShiftId = '',
@@ -457,35 +496,42 @@ export async function addDailyClockOutOverride({
 
   const current = await fetchShiftSystemData(supabase)
   const clockOutOverrides = { ...(current.dailyClockOutOverrides || {}) }
+  const targetDates = expandShiftDateRange(dateStr, endDateStr)
+  const nowIso = new Date().toISOString()
 
-  clockOutOverrides[dateStr] = {
-    date: dateStr,
-    customJamPulang,
-    targetScope: targetScope || 'all',
-    targetShiftId: targetScope === 'shift' ? (targetShiftId || 'shift-ganjil') : '',
-    targetTeacherIds: targetScope === 'selected' && Array.isArray(targetTeacherIds) ? targetTeacherIds : [],
-    createdBy: createdBy || 'Administrator',
-    createdAt: new Date().toISOString()
-  }
+  targetDates.forEach(dKey => {
+    clockOutOverrides[dKey] = {
+      date: dKey,
+      customJamPulang,
+      targetScope: targetScope || 'all',
+      targetShiftId: targetScope === 'shift' ? (targetShiftId || 'shift-ganjil') : '',
+      targetTeacherIds: targetScope === 'selected' && Array.isArray(targetTeacherIds) ? targetTeacherIds : [],
+      createdBy: createdBy || 'Administrator',
+      createdAt: nowIso
+    }
+  })
 
-  return await saveShiftSystemData({
+  const res = await saveShiftSystemData({
     shifts: current.shifts,
     assignments: current.assignments,
     dailyShiftOverrides: current.dailyShiftOverrides,
     dailyClockOutOverrides: clockOutOverrides
   }, supabase)
+
+  return { ...res, appliedDates: targetDates }
 }
 
 /**
- * Menghapus/Membatalkan override jam pulang (Clock Out) khusus untuk tanggal tertentu
+ * Menghapus/Membatalkan override jam pulang (Clock Out) khusus untuk 1 tanggal atau daftar tanggal
  */
-export async function removeDailyClockOutOverride({ dateStr, supabase }) {
-  if (!dateStr) return { success: false }
+export async function removeDailyClockOutOverride({ dateStr, dateList = null, supabase }) {
+  const targets = Array.isArray(dateList) && dateList.length > 0 ? dateList : (dateStr ? [dateStr] : [])
+  if (targets.length === 0) return { success: false }
   const current = await fetchShiftSystemData(supabase)
   const clockOutOverrides = { ...(current.dailyClockOutOverrides || {}) }
-  if (clockOutOverrides[dateStr]) {
-    delete clockOutOverrides[dateStr]
-  }
+  targets.forEach(d => {
+    if (clockOutOverrides[d]) delete clockOutOverrides[d]
+  })
 
   return await saveShiftSystemData({
     shifts: current.shifts,

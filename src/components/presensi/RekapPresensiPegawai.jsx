@@ -13,6 +13,16 @@ import { supabase } from '../../lib/supabase'
 import { recordDeletedAttendance, fetchDeletedAttendanceRegistry, filterActiveAttendance } from '../../lib/deletedAttendanceManager'
 import { loadKepsekConfigFromCloud, getActiveKopData } from '../../lib/persuratanGenerator'
 import { isAttendanceLate, getCachedShiftSystem, fetchShiftSystemData } from '../../lib/shiftManager'
+import { useResolvedPhoto } from '../../lib/photoVaultManager'
+
+function VaultPreviewImage({ src, alt, style }) {
+  const { resolvedSrc, loadingPhoto } = useResolvedPhoto(src, supabase)
+  if (loadingPhoto) {
+    return <div style={{ padding: '1.5rem', fontSize: '0.8rem', color: '#64748B', textAlign: 'center' }}>Memuat foto lampiran...</div>
+  }
+  if (!resolvedSrc) return null
+  return <img src={resolvedSrc} alt={alt} style={style} />
+}
 
 /**
  * Pengurutan Hierarkis Pegawai Sesuai Standar Dinas & Aturan Sekolah:
@@ -262,9 +272,9 @@ export default function RekapPresensiPegawai({
     if (!item) return null
     if (item.foto || item.foto_masuk) return item.foto || item.foto_masuk
     if (item.keterangan) {
-      const matchUrl = item.keterangan.match(/Foto:\s*(https?:\/\/[^\s|]+)/i)
+      const matchUrl = item.keterangan.match(/(?:Foto|Surat):\s*(https?:\/\/[^\s|]+)/i)
       if (matchUrl && matchUrl[1]) return matchUrl[1]
-      const matchWebp = item.keterangan.match(/\[FOTO_WEBP:([^\]]+)\]/i)
+      const matchWebp = item.keterangan.match(/\[(?:FOTO_WEBP|SURAT_SAKIT_IMG):([^\]]+)\]/i)
       if (matchWebp && matchWebp[1]) return matchWebp[1]
       const matchData = item.keterangan.match(/(data:image\/[a-zA-Z]+;base64,[^\s|]+)/i)
       if (matchData && matchData[1]) return matchData[1]
@@ -277,8 +287,8 @@ export default function RekapPresensiPegawai({
   const cleanKeterangan = (ket) => {
     if (!ket) return ''
     return ket
-      .replace(/\|?\s*Foto:\s*https?:\/\/[^\s|]+/gi, '')
-      .replace(/\[FOTO_WEBP:[^\]]+\]/gi, '')
+      .replace(/\|?\s*(?:Foto|Surat):\s*https?:\/\/[^\s|]+/gi, '')
+      .replace(/\[(?:FOTO_WEBP|SURAT_SAKIT_IMG|SURAT_SAKIT_PDF):[^\]]+\]/gi, '')
       .replace(/data:image\/[a-zA-Z]+;base64,[^\s|]+/gi, '')
       .trim()
   }
@@ -2863,7 +2873,7 @@ export default function RekapPresensiPegawai({
 
                   {extractPhoto(activeDayDetail.att) && (
                     <div style={{ marginTop: '0.5rem', textAlign: 'center' }}>
-                      <img
+                      <VaultPreviewImage
                         src={extractPhoto(activeDayDetail.att)}
                         alt="Lampiran Surat / Bukti"
                         style={{ width: '100%', maxHeight: '200px', objectFit: 'contain', borderRadius: '12px', border: '1px solid #CBD5E1' }}
@@ -2920,7 +2930,7 @@ export default function RekapPresensiPegawai({
               </button>
             </div>
             <div style={{ textAlign: 'center' }}>
-              <img
+              <VaultPreviewImage
                 src={activePhotoModal.photo}
                 alt="Dokumentasi Lampiran"
                 style={{ width: '100%', maxHeight: '70vh', objectFit: 'contain', borderRadius: '14px', border: '1px solid #E2E8F0' }}

@@ -33,6 +33,7 @@ import { fetchDeletedAccountsRegistry, isAccountDeleted } from '../../lib/delete
 import { playNotificationSound } from '../../lib/soundNotification'
 import { fetchDeletedAttendanceRegistry, filterActiveAttendance } from '../../lib/deletedAttendanceManager'
 import { saveAttendanceRecord, fetchAttendanceRecords, getTodayUserAttendance } from '../../lib/attendanceCloudManager'
+import { useResolvedPhoto } from '../../lib/photoVaultManager'
 import { fetchKepsekApprovalRequests, resolveKepsekApprovalRequest } from '../../lib/attendanceOverrideManager'
 import { recordActivityLog } from '../../lib/activityLogManager'
 import { fetchClassesFromCloud, fetchStudentsFromCloud } from '../../lib/classCloudManager'
@@ -290,6 +291,7 @@ export default function DashboardKepsek() {
   const [showExportModal, setShowExportModal] = useState(false)
   const [exportPreviewData, setExportPreviewData] = useState({ columns: [], rows: [] })
   const [selectedDetailPhoto, setSelectedDetailPhoto] = useState(null)
+  const { resolvedSrc: resolvedDetailPhotoSrc, loadingPhoto: loadingDetailPhoto } = useResolvedPhoto(selectedDetailPhoto?.photo, supabase)
   
   const isTugasLuar = (item) => {
     return Boolean(
@@ -1204,8 +1206,10 @@ export default function DashboardKepsek() {
     const { data, error } = await supabase
       .from('pengumuman')
       .select('*')
+      .not('target_type', 'like', '__%')
+      .not('target_type', 'like', 'SYSTEM_%')
       .order('created_at', { ascending: false })
-      .limit(100)
+      .limit(50)
     if (!error && data) {
       const filtered = data.filter(p => {
         const tt = (p.target_type || '').trim()
@@ -4537,19 +4541,25 @@ export default function DashboardKepsek() {
             </div>
 
             {/* Foto WebP Pratinjau Detail */}
-            <div style={{ position: 'relative', borderRadius: '14px', overflow: 'hidden', background: '#0F172A', textAlign: 'center', marginBottom: '1rem', border: '1px solid #E2E8F0', boxShadow: 'inset 0 2px 4px rgba(0,0,0,0.1)' }}>
-              <img
-                src={selectedDetailPhoto.photo}
-                alt="Dokumentasi Tugas Luar"
-                style={{
-                  maxHeight: '380px',
-                  width: 'auto',
-                  maxWidth: '100%',
-                  objectFit: 'contain',
-                  display: 'block',
-                  margin: '0 auto'
-                }}
-              />
+            <div style={{ position: 'relative', borderRadius: '14px', overflow: 'hidden', background: '#0F172A', textAlign: 'center', marginBottom: '1rem', border: '1px solid #E2E8F0', boxShadow: 'inset 0 2px 4px rgba(0,0,0,0.1)', minHeight: '140px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+              {loadingDetailPhoto ? (
+                <div style={{ color: '#94A3B8', fontSize: '0.82rem', padding: '2rem' }}>Memuat foto bukti...</div>
+              ) : resolvedDetailPhotoSrc ? (
+                <img
+                  src={resolvedDetailPhotoSrc}
+                  alt="Dokumentasi Tugas Luar"
+                  style={{
+                    maxHeight: '380px',
+                    width: 'auto',
+                    maxWidth: '100%',
+                    objectFit: 'contain',
+                    display: 'block',
+                    margin: '0 auto'
+                  }}
+                />
+              ) : (
+                <div style={{ color: '#94A3B8', fontSize: '0.82rem', padding: '2rem' }}>Foto tidak tersedia</div>
+              )}
               <div style={{ position: 'absolute', bottom: '8px', right: '8px', background: 'rgba(0,0,0,0.6)', color: 'white', padding: '0.2rem 0.5rem', borderRadius: '6px', fontSize: '0.7rem', fontWeight: 'bold' }}>
                 WebP High Efficiency
               </div>
@@ -4590,7 +4600,7 @@ export default function DashboardKepsek() {
             {/* Aksi Modal: Unduh & Tutup */}
             <div style={{ display: 'flex', gap: '0.75rem' }}>
               <a
-                href={selectedDetailPhoto.photo}
+                href={resolvedDetailPhotoSrc || '#'}
                 download={`Bukti_TugasLuar_${selectedDetailPhoto.absensi?.profiles?.full_name || 'Guru'}_${selectedDetailPhoto.absensi?.tanggal}.webp`}
                 className="btn"
                 style={{

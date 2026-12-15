@@ -66,10 +66,10 @@ export default function AdminOverrideModal({
   const [quotaConfirmed, setQuotaConfirmed] = useState(false)
   const [overrideStats, setOverrideStats] = useState({
     adminUsed: 0,
-    adminRemaining: 2,
+    adminRemaining: BASE_ADMIN_OVERRIDE_QUOTA,
     kepsekUsed: 0,
-    kepsekRemaining: 3,
-    totalRemaining: 5,
+    kepsekRemaining: MAX_KEPSEK_APPROVAL_QUOTA,
+    totalRemaining: BASE_ADMIN_OVERRIDE_QUOTA + MAX_KEPSEK_APPROVAL_QUOTA,
     level: 1,
     canExecuteDirectly: true,
     canRequestKepsek: false,
@@ -878,7 +878,7 @@ export default function AdminOverrideModal({
                         <Loader2 className="animate-spin" size={14} /> Memeriksa status kuota presensi khusus...
                       </div>
                     ) : overrideStats.isExhausted ? (
-                      /* KETIKA TINGKAT 2 HABIS (TOTAL SUDAH 5 KALI) */
+                      /* KETIKA TINGKAT 2 HABIS */
                       <div style={{
                         padding: '0.85rem 1rem',
                         borderRadius: '14px',
@@ -905,7 +905,7 @@ export default function AdminOverrideModal({
                         <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.35rem' }}>
                           <AlertTriangle size={18} color="#D97706" />
                           <span style={{ fontSize: '0.85rem', fontWeight: 800 }}>
-                            Kuota Presensi Khusus Habis (Sudah digunakan 2x). Memerlukan persetujuan di akun Kepala Sekolah.
+                            Kuota Presensi Khusus Admin Habis (Sudah digunakan {overrideStats.adminLimit || BASE_ADMIN_OVERRIDE_QUOTA}x). Memerlukan persetujuan di akun Kepala Sekolah.
                           </span>
                         </div>
                         <p style={{ margin: 0, fontSize: '0.76rem', color: '#B45309' }}>
@@ -928,7 +928,7 @@ export default function AdminOverrideModal({
                       }}>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                           <Check size={15} color="#16A34A" />
-                          <span>Status Kuota Langsung: <strong>Aktif</strong> ({overrideStats.adminUsed}/2x terpakai)</span>
+                          <span>Status Kuota Langsung: <strong>Aktif</strong> ({overrideStats.adminUsed}/{overrideStats.adminLimit || BASE_ADMIN_OVERRIDE_QUOTA}x terpakai)</span>
                         </div>
                         <span style={{ fontWeight: 800, background: '#DCFCE7', padding: '0.2rem 0.55rem', borderRadius: '8px', color: '#15803D' }}>
                           Sisa: {overrideStats.adminRemaining}x

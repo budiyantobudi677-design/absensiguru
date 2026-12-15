@@ -1727,26 +1727,30 @@ export default function DashboardGuru({ roleOverride = null }) {
         .order('waktu_masuk', { ascending: false })
 
       let effectiveData = (!error && data) ? data : []
-      try {
-        const cloudList = await fetchAttendanceRecords({
-          supabase,
-          laporanTipe: 'bulanan',
-          bulan: targetMonth,
-          profiles: allProfiles
-        })
-        const myCloudRows = cloudList.filter(r => r.user_id === activeUser.id)
-        for (const cr of myCloudRows) {
-          const idx = effectiveData.findIndex(r => r.tanggal === cr.tanggal)
-          if (idx >= 0) {
-            if (!effectiveData[idx].waktu_pulang && cr.waktu_pulang) {
-              effectiveData[idx].waktu_pulang = cr.waktu_pulang
-              effectiveData[idx].lokasi_pulang = cr.lokasi_pulang || effectiveData[idx].lokasi_pulang
+      // Hemat Egress: Hanya panggil fallback Cloud Mirroring jika query tabel utama absensi mengalami error
+      if (error) {
+        try {
+          const cloudList = await fetchAttendanceRecords({
+            supabase,
+            laporanTipe: 'bulanan',
+            bulan: targetMonth,
+            profiles: allProfiles,
+            userId: activeUser.id
+          })
+          const myCloudRows = cloudList.filter(r => r.user_id === activeUser.id)
+          for (const cr of myCloudRows) {
+            const idx = effectiveData.findIndex(r => r.tanggal === cr.tanggal)
+            if (idx >= 0) {
+              if (!effectiveData[idx].waktu_pulang && cr.waktu_pulang) {
+                effectiveData[idx].waktu_pulang = cr.waktu_pulang
+                effectiveData[idx].lokasi_pulang = cr.lokasi_pulang || effectiveData[idx].lokasi_pulang
+              }
+            } else {
+              effectiveData.push(cr)
             }
-          } else {
-            effectiveData.push(cr)
           }
-        }
-      } catch {}
+        } catch {}
+      }
 
       // Pastikan presensi hari ini selalu terisi dan tidak kosong di riwayat
       const today = getLocalDateString()
