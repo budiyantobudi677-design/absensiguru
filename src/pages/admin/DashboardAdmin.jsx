@@ -719,6 +719,15 @@ export default function DashboardAdmin() {
     }
   }, [laporanTipe, laporanTanggal, laporanBulan, laporanSemester, laporanTahun, activeTab, kbmFilterMode, kbmSelectedClassId, kbmSelectedTeacherId, kbmMonth, kbmSemester, kbmYear])
 
+  // Pastikan daftar pegawai dimuat saat modal Presensi Khusus dibuka (misal langsung dari Beranda /admin)
+  useEffect(() => {
+    if (!showOverrideModal) return
+    const hasEligible = (pegawaiData || []).some(p => p?.id && p.id !== admin?.id)
+    if (!hasEligible) {
+      loadPegawai()
+    }
+  }, [showOverrideModal])
+
   useEffect(() => {
     const handleStudentsUpdated = () => {
       if (activeTab === 'kbm') {

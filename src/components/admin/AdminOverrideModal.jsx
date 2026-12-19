@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react'
+import React, { useState, useEffect, useRef, useCallback } from 'react'
 import { 
   ShieldCheck, Lock, Key, Clock, UserCheck, Calendar, 
   X, Check, AlertCircle, Eye, EyeOff, Loader2, RefreshCw, AlertTriangle 
@@ -18,6 +18,7 @@ import {
   MAX_KEPSEK_APPROVAL_QUOTA,
   getOverrideFeatureStatus
 } from '../../lib/attendanceOverrideManager'
+import { fetchDeletedAccountsRegistry, isAccountDeleted } from '../../lib/deletedAccountsManager'
 
 export default function AdminOverrideModal({ 
   isOpen, 
@@ -77,13 +78,55 @@ export default function AdminOverrideModal({
     message: ''
   })
 
+  // State Fallback Pemanggilan Daftar Pegawai (jika parent belum sempat memuat pegawaiList)
+  const [fallbackPegawai, setFallbackPegawai] = useState([])
+  const [loadingPegawai, setLoadingPegawai] = useState(false)
+  const [pegawaiLoadError, setPegawaiLoadError] = useState('')
+  const fallbackAttemptedRef = useRef(false)
+
   // Pegawai yang diperbolehkan diubah: Seluruh Guru, Tendik, dan KEPSEK.
   // Akun Admin yang sedang login TIDAK DIPERBOLEHKAN (difilter keluar).
-  const eligiblePegawai = (pegawaiList || []).filter(p => {
-    if (!p?.id) return false
-    if (p.id === currentAdmin?.id) return false // DILARANG: Tidak bisa mengubah diri sendiri
-    return true
-  })
+  const filterEligiblePegawai = (list) =>
+    (list || []).filter(p => {
+      if (!p?.id) return false
+      if (p.id === currentAdmin?.id) return false // DILARANG: Tidak bisa mengubah diri sendiri
+      return true
+    })
+
+  const eligibleFromProps = filterEligiblePegawai(pegawaiList)
+  const eligiblePegawai =
+    eligibleFromProps.length > 0 ? eligibleFromProps : filterEligiblePegawai(fallbackPegawai)
+
+  const loadEligiblePegawaiFallback = useCallback(async (force = false) => {
+    if (!supabase) return
+    if (!force && fallbackAttemptedRef.current) return
+    fallbackAttemptedRef.current = true
+    setLoadingPegawai(true)
+    setPegawaiLoadError('')
+    try {
+      const [profRes, deletedReg] = await Promise.all([
+        supabase.from('profiles').select('*'),
+        fetchDeletedAccountsRegistry(supabase).catch(() => ({ deletedIds: [], deletedEmails: [], details: {} }))
+      ])
+      if (profRes.error) throw profRes.error
+      const active = (profRes.data || []).filter(p => p?.id && !isAccountDeleted(p, deletedReg))
+      active.sort((a, b) => {
+        const aKepsek = a.role === 'kepsek' || a.penugasan_tipe === 'kepsek' ? 0 : 1
+        const bKepsek = b.role === 'kepsek' || b.penugasan_tipe === 'kepsek' ? 0 : 1
+        if (aKepsek !== bKepsek) return aKepsek - bKepsek
+        const aName = (a.full_name || a.nama || a.email || '').toString()
+        const bName = (b.full_name || b.nama || b.email || '').toString()
+        return aName.localeCompare(bName, 'id')
+      })
+      setFallbackPegawai(active)
+    } catch (err) {
+      console.warn('Gagal memuat daftar pegawai untuk Presensi Khusus:', err)
+      setPegawaiLoadError(err?.message || 'Gagal memuat daftar pegawai dari database.')
+      fallbackAttemptedRef.current = false
+    } finally {
+      setLoadingPegawai(false)
+    }
+  }, [supabase])
 
   // 1. Initial check & Reset saat modal dibuka
   useEffect(() => {
@@ -104,8 +147,19 @@ export default function AdminOverrideModal({
       setFeedback(null)
       setSelectedUserId('')
       setMonthlyCount(0)
+      setPegawaiLoadError('')
+      setLoadingPegawai(false)
+      fallbackAttemptedRef.current = false
     }
   }, [isOpen])
+
+  // Pastikan daftar pegawai selalu tersedia saat modal Presensi Khusus dibuka (terutama jika dibuka dari Beranda /admin)
+  useEffect(() => {
+    if (!isOpen) return
+    if (eligibleFromProps.length === 0) {
+      loadEligiblePegawaiFallback(false)
+    }
+  }, [isOpen, eligibleFromProps.length, loadEligiblePegawaiFallback])
 
   // Countdown timer untuk brute force lockout
   useEffect(() => {
@@ -302,8 +356,8 @@ export default function AdminOverrideModal({
     setSubmitting(true)
     try {
       const targetEmp = eligiblePegawai.find(p => p.id === selectedUserId)
-      const empName = targetEmp?.full_name || 'Pegawai'
-      const empRole = targetEmp?.role === 'kepsek' ? 'Kepala Sekolah' : (targetEmp?.jabatan || targetEmp?.role || 'Guru')
+      const empName = (targetEmp?.full_name || targetEmp?.nama || targetEmp?.email || 'Pegawai').trim()
+      const empRole = (targetEmp?.role === 'kepsek' || targetEmp?.penugasan_tipe === 'kepsek') ? 'Kepala Sekolah' : (targetEmp?.jabatan || targetEmp?.role || 'Guru')
       const actionLabel = actionType === 'clock_out' ? 'Clock Out (Pulang)' : 'Clock In (Masuk)'
 
       // TINGKAT 2: Kuota Admin Habis -> Ajukan ke Akun Kepala Sekolah
@@ -842,6 +896,7 @@ export default function AdminOverrideModal({
                   <select
                     value={selectedUserId}
                     onChange={(e) => setSelectedUserId(e.target.value)}
+                    disabled={loadingPegawai && eligiblePegawai.length === 0}
                     style={{
                       width: '100%',
                       padding: '0.75rem',
@@ -849,22 +904,50 @@ export default function AdminOverrideModal({
                       border: '1.5px solid #CBD5E1',
                       fontSize: '0.9rem',
                       outline: 'none',
-                      background: '#FFFFFF',
+                      background: loadingPegawai && eligiblePegawai.length === 0 ? '#F8FAFC' : '#FFFFFF',
                       boxSizing: 'border-box'
                     }}
                     required
                   >
-                    <option value="">-- Pilih Pegawai --</option>
+                    <option value="">
+                      {loadingPegawai && eligiblePegawai.length === 0
+                        ? 'Memuat daftar pegawai...'
+                        : '-- Pilih Pegawai --'}
+                    </option>
                     {eligiblePegawai.map((p) => {
-                      const isKepsek = p.role === 'kepsek'
+                      const isKepsek = p.role === 'kepsek' || p.penugasan_tipe === 'kepsek'
                       const roleBadge = isKepsek ? '⭐ KEPALA SEKOLAH' : (p.jabatan || p.penugasan_tipe || 'Guru')
+                      const displayName = (p.full_name || p.nama || p.email || 'Tanpa Nama').trim()
                       return (
                         <option key={p.id} value={p.id}>
-                          {p.full_name} ({roleBadge})
+                          {displayName} ({roleBadge})
                         </option>
                       )
                     })}
                   </select>
+                  {pegawaiLoadError ? (
+                    <div style={{ marginTop: '0.4rem', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', fontSize: '0.75rem', color: '#DC2626', fontWeight: 600 }}>
+                      <span>{pegawaiLoadError}</span>
+                      <button
+                        type="button"
+                        onClick={() => loadEligiblePegawaiFallback(true)}
+                        style={{ background: '#FEF2F2', border: '1px solid #FCA5A5', color: '#B91C1C', borderRadius: '8px', padding: '0.2rem 0.55rem', fontSize: '0.72rem', fontWeight: 700, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px', flexShrink: 0 }}
+                      >
+                        <RefreshCw size={12} /> Muat Ulang
+                      </button>
+                    </div>
+                  ) : !loadingPegawai && eligiblePegawai.length === 0 ? (
+                    <div style={{ marginTop: '0.4rem', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', fontSize: '0.75rem', color: '#B45309', fontWeight: 600 }}>
+                      <span>Daftar pegawai belum tersedia.</span>
+                      <button
+                        type="button"
+                        onClick={() => loadEligiblePegawaiFallback(true)}
+                        style={{ background: '#FFFBEB', border: '1px solid #FCD34D', color: '#92400E', borderRadius: '8px', padding: '0.2rem 0.55rem', fontSize: '0.72rem', fontWeight: 700, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px', flexShrink: 0 }}
+                      >
+                        <RefreshCw size={12} /> Muat Ulang
+                      </button>
+                    </div>
+                  ) : null}
                   <p style={{ margin: '0.35rem 0 0 0', fontSize: '0.725rem', color: '#64748B' }}>
                     * Akun Admin tidak dapat dipilih demi integritas sistem.
                   </p>
