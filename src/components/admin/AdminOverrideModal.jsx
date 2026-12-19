@@ -8,8 +8,8 @@ import {
   saveCloudOverrideToken, 
   verifyAdminOverrideToken, 
   executeAdminAttendanceOverride,
-  getLocalDateString,
   getLocalTimeString,
+  getOverrideDateBounds,
   checkOverrideLockout,
   getTeacherMonthlyOverrideCount,
   getUserOverrideStats,
@@ -28,11 +28,8 @@ export default function AdminOverrideModal({
   pegawaiList = [], 
   onSuccess 
 }) {
-  // Hitung batasan tanggal lokal (H-1 sampai Hari Ini)
-  const todayStr = getLocalDateString()
-  const yesterdayObj = new Date()
-  yesterdayObj.setDate(yesterdayObj.getDate() - 1)
-  const yesterdayStr = getLocalDateString(yesterdayObj)
+  // Hitung batasan tanggal lokal (Normal: H-1 s.d. Hari Ini; Khusus Des 2026: H-4 s.d. Hari Ini)
+  const { todayStr, minDateStr, maxPastDays } = getOverrideDateBounds()
 
   // State Token Gate
   const [loadingTokenCheck, setLoadingTokenCheck] = useState(true)
@@ -316,13 +313,18 @@ export default function AdminOverrideModal({
       return
     }
 
-    // Validasi Tanggal (Maksimal H-1 s.d. Hari Ini)
+    // Validasi Tanggal (Normal: H-1 s.d. Hari Ini; Khusus Des 2026: H-4 s.d. Hari Ini)
     if (targetDate > todayStr) {
       setFeedback({ type: 'error', text: 'Tanggal tidak boleh melampaui hari ini.' })
       return
     }
-    if (targetDate < yesterdayStr) {
-      setFeedback({ type: 'error', text: 'Penyelarasan presensi dibatasi maksimal H-1 (Kemarin) demi keamanan data.' })
+    if (targetDate < minDateStr) {
+      setFeedback({
+        type: 'error',
+        text: maxPastDays === 1
+          ? 'Penyelarasan presensi dibatasi maksimal H-1 (Kemarin) demi keamanan data.'
+          : `Penyelarasan presensi dibatasi maksimal H-${maxPastDays} (${maxPastDays} hari sebelum hari ini) demi keamanan data.`
+      })
       return
     }
 
@@ -1079,16 +1081,16 @@ export default function AdminOverrideModal({
                   </div>
                 </div>
 
-                {/* 3. Tanggal (Dibatasi H-1 s.d. Hari Ini) & Jam (Anti Jam Masa Depan) */}
+                {/* 3. Tanggal (Normal: H-1 s.d. Hari Ini; Khusus Des 2026: H-4 s.d. Hari Ini) & Jam (Anti Jam Masa Depan) */}
                 <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 1fr', gap: '0.75rem', marginBottom: '1.5rem' }}>
                   <div>
                     <label style={{ display: 'block', fontSize: '0.825rem', fontWeight: 700, color: '#334155', marginBottom: '0.4rem' }}>
-                      Tanggal (Maks. H-1)
+                      Tanggal (Maks. H-{maxPastDays})
                     </label>
                     <input
                       type="date"
                       value={targetDate}
-                      min={yesterdayStr}
+                      min={minDateStr}
                       max={todayStr}
                       onChange={(e) => setTargetDate(e.target.value)}
                       style={{
@@ -1103,7 +1105,9 @@ export default function AdminOverrideModal({
                       required
                     />
                     <span style={{ fontSize: '0.675rem', color: '#64748B' }}>
-                      * Hanya hari ini & kemarin
+                      {maxPastDays === 1
+                        ? '* Hanya hari ini & kemarin'
+                        : `* Hari ini & hingga ${maxPastDays} hari sebelumnya (khusus bulan ini)`}
                     </span>
                   </div>
 

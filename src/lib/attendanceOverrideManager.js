@@ -42,6 +42,36 @@ export function getLocalTimeString(d = new Date()) {
 }
 
 /**
+ * Batas hari ke belakang yang diizinkan untuk Presensi Khusus.
+ * Khusus Desember 2026: maksimal H-4 (4 hari sebelum s.d. hari ini).
+ * Di luar bulan tersebut kembali normal: H-1 (kemarin s.d. hari ini).
+ */
+export function getOverrideMaxPastDays(now = new Date()) {
+  const year = now.getFullYear()
+  const month = now.getMonth() // 0-indexed: 11 = Desember
+  if (year === 2026 && month === 11) {
+    return 4
+  }
+  return 1
+}
+
+/**
+ * Rentang tanggal lokal (minDateStr s.d. todayStr) untuk Presensi Khusus.
+ */
+export function getOverrideDateBounds(now = new Date()) {
+  const maxPastDays = getOverrideMaxPastDays(now)
+  const todayStr = getLocalDateString(now)
+  const minDateObj = new Date(now)
+  minDateObj.setDate(minDateObj.getDate() - maxPastDays)
+  const minDateStr = getLocalDateString(minDateObj)
+  return {
+    todayStr,
+    minDateStr,
+    maxPastDays
+  }
+}
+
+/**
  * Cek status lockout brute force (apakah sedang terkunci)
  */
 export function checkOverrideLockout() {
@@ -718,20 +748,21 @@ export async function executeAdminAttendanceOverride(supabase, {
   }
 
   const now = new Date()
-  const todayStr = getLocalDateString(now)
-  const yesterdayObj = new Date(now)
-  yesterdayObj.setDate(yesterdayObj.getDate() - 1)
-  const yesterdayStr = getLocalDateString(yesterdayObj)
+  const { todayStr, minDateStr, maxPastDays } = getOverrideDateBounds(now)
 
   const targetDateStr = date || todayStr
   const targetTimeStr = timeStr || getLocalTimeString(now)
 
-  // 2. Safeguard: Kunci Tanggal Lampau (Maksimal H-1, tidak boleh masa depan)
+  // 2. Safeguard: Kunci Tanggal Lampau (tidak boleh masa depan; normal H-1, khusus Des 2026 H-4)
   if (targetDateStr > todayStr) {
     throw new Error('Tanggal tidak boleh melebihi hari ini.')
   }
-  if (targetDateStr < yesterdayStr) {
-    throw new Error('Penyelarasan presensi dibatasi maksimal H-1 (Kemarin) demi keamanan data.')
+  if (targetDateStr < minDateStr) {
+    throw new Error(
+      maxPastDays === 1
+        ? 'Penyelarasan presensi dibatasi maksimal H-1 (Kemarin) demi keamanan data.'
+        : `Penyelarasan presensi dibatasi maksimal H-${maxPastDays} (${maxPastDays} hari sebelum hari ini) demi keamanan data.`
+    )
   }
 
   // 3. Safeguard: Anti Jam Masa Depan (Khusus jika tanggal adalah Hari Ini)
